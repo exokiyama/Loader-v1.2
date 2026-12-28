@@ -381,8 +381,7 @@ app.post('/api/sessions/stop', requireAuth, requireCsrf, async (req: Authenticat
   }
 });
 
-// NOTE: Safe temp-only wipe behavior will replace credential wipe in Phase 4.
-// In Phase 2 this route is strictly protected by auth, CSRF, and ownership checks.
+// Safe temporary-data wipe: never touches WhatsApp credentials, logs, stats, or profile data.
 app.post('/api/sessions/wipe', requireAuth, requireCsrf, async (req: AuthenticatedRequest, res: Response) => {
   const sessionId = validateSessionId(req.body?.sessionId);
   if (!sessionId) {
@@ -397,33 +396,36 @@ app.post('/api/sessions/wipe', requireAuth, requireCsrf, async (req: Authenticat
       return;
     }
 
-    console.log(`[REST] Wiping auth credentials for: ${sessionId}`);
+    const currentLoops = access.session.activeLoops && typeof access.session.activeLoops === 'object'
+      ? access.session.activeLoops
+      : {};
+    const updateResult = await dbUpdateSessionFields(sessionId, {
+      tempTexts: [],
+      activeLoops: { ...currentLoops, tempChats: [] }
+    });
+
+    if (!updateResult.ok || updateResult.skipped || updateResult.stale) {
+      console.error('[REST] Safe session wipe persistence failed:', updateResult.reason || 'unknown');
+      res.status(updateResult.reason === 'not_found' ? 404 : 503).json({
+        error: 'Failed to clear temporary session data.',
+        reason: updateResult.reason || 'persistence_failed'
+      });
+      return;
+    }
 
     const inst = SessionManager.getInstance(sessionId);
     if (inst) {
-      inst.shutdown();
-      SessionManager.removeInstance(sessionId);
+      inst.stopTempLoops();
+      inst.invalidateConfigCache();
     }
 
-    await deleteBaileysCreds(sessionId).catch(() => {});
-    await clearBaileysKeys(sessionId).catch(() => {});
-    await dbClearLogs(sessionId).catch(() => {});
-
-    await dbUpdateSessionFields(sessionId, {
-      status: 'Disconnected',
-      phoneNumber: '',
-      stats: {
-        msgs: 0,
-        replies: 0,
-        cmds: 0,
-        start: 0
-      }
+    res.json({
+      success: true,
+      message: 'Temporary templates and loops cleared. Credentials, logs, stats, and other session data were preserved.'
     });
-
-    res.json({ success: true, message: 'Session authentication tokens and cache cleared successfully.' });
   } catch (err) {
     console.error('[REST] Session wipe error:', err instanceof Error ? err.message : 'unknown');
-    res.status(500).json({ error: 'Failed to wipe session.' });
+    res.status(500).json({ error: 'Failed to clear temporary session data.' });
   }
 });
 
