@@ -8,10 +8,16 @@ import {
 
 export const CUSTOM_PAIRING_CODE = 'HAXTECHZ';
 
+export type IdentityVerificationStatus =
+  | 'verified'
+  | 'unverified_lookup_unavailable'
+  | 'unverified_lookup_error'
+  | 'unverified_empty_result';
+
 export interface ResolvedIdentity {
   /** Best WhatsApp JID to use in `mentions` / sending (preserves real LID if PN unavailable) */
   jid: string;
-  /** Verified @s.whatsapp.net JID if known */
+  /** Verified or normalized @s.whatsapp.net JID if known */
   pnJid: string | null;
   /** Verified @lid JID if known */
   lidJid: string | null;
@@ -19,8 +25,62 @@ export interface ResolvedIdentity {
   pn: string | null;
   /** Plain LID digits if LID is known */
   lid: string | null;
-  /** True when backed by a verified JID/PN/LID mapping rather than unverified raw digits */
+  /** True only when backed by WhatsApp metadata, onWhatsApp confirmation, or a verified PN<->LID mapping */
   verified: boolean;
+  /** Detailed verification outcome distinguishing valid formatted phones from WhatsApp-verified identities */
+  verificationStatus: IdentityVerificationStatus;
+}
+
+type IdentityKind = 'pn' | 'lid' | 'other';
+
+interface ClassifiedIdentity {
+  norm: string | null;
+  kind: IdentityKind | null;
+  digits: string;
+}
+
+/**
+ * Classifies a raw identity string into an explicit domain (`pn`, `lid`, or `other`).
+ * Bare phone numbers are ALWAYS classified as `pn`, never as a wildcard/unknown type.
+ */
+function classifyIdentity(raw?: string | null): ClassifiedIdentity | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.includes('@')) {
+    const norm = normalizeJid(trimmed);
+    if (!norm) return null;
+    const digits = extractUserPart(norm);
+    if (!digits) return null;
+    if (isLidJid(norm)) return { norm, kind: 'lid', digits };
+    if (isPnJid(norm)) return { norm, kind: 'pn', digits };
+    return { norm, kind: 'other', digits };
+  }
+
+  // Bare phone numbers are strictly PN identities
+  const normalizedPhone = normalizePhoneNumber(trimmed);
+  if (normalizedPhone) {
+    return {
+      norm: `${normalizedPhone}@s.whatsapp.net`,
+      kind: 'pn',
+      digits: normalizedPhone
+    };
+  }
+
+  // Formatted numeric-only strings that fall outside E.164 length checks remain strictly PN
+  if (!/[a-zA-Z]/.test(trimmed)) {
+    const onlyDigits = trimmed.replace(/[\s\-().+]/g, '');
+    if (/^\d+$/.test(onlyDigits) && !/^0+$/.test(onlyDigits)) {
+      return {
+        norm: null,
+        kind: 'pn',
+        digits: onlyDigits
+      };
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -232,60 +292,68 @@ export class SessionIdentityStore {
   }
 
   public getCachedPnForLid(lidOrDigits: string): string | null {
+    if (!lidOrDigits || typeof lidOrDigits !== 'string') return null;
+    if (lidOrDigits.includes('@') && !isLidJid(lidOrDigits)) return null;
     const key = lidOrDigits.includes('@') ? extractUserPart(lidOrDigits) : lidOrDigits.replace(/\D/g, '');
-    return this.lidToPn.get(key) || null;
+    return key ? (this.lidToPn.get(key) || null) : null;
   }
 
   public getCachedLidForPn(pnOrDigits: string): string | null {
+    if (!pnOrDigits || typeof pnOrDigits !== 'string') return null;
+    if (pnOrDigits.includes('@') && !isPnJid(pnOrDigits)) return null;
     const key = pnOrDigits.includes('@') ? extractUserPart(pnOrDigits) : pnOrDigits.replace(/\D/g, '');
-    return this.pnToLid.get(key) || null;
+    return key ? (this.pnToLid.get(key) || null) : null;
   }
 
   /**
-   * Returns true if `a` and `b` represent the same WhatsApp user (exact normalized JID,
-   * matching digits of same type, or verified PN <-> LID mapping).
+   * Returns true if `a` and `b` represent the same WhatsApp user:
+   * - Exact normalized JID match (including stripping `:device` suffixes)
+   * - Same-type PN-to-PN or LID-to-LID digit match (bare phone numbers are strictly PN)
+   * - Explicitly recorded, verified PN <-> LID mapping
+   * Never treats a bare phone number as equal to an LID merely because digits match.
    */
   public areSameIdentity(a?: string | null, b?: string | null): boolean {
-    if (!a || !b) return false;
-    const rawA = a.trim();
-    const rawB = b.trim();
-    if (!rawA || !rawB) return false;
+    const clsA = classifyIdentity(a);
+    const clsB = classifyIdentity(b);
+    if (!clsA || !clsB || !clsA.kind || !clsB.kind) return false;
 
-    const normA = rawA.includes('@') ? normalizeJid(rawA) : null;
-    const normB = rawB.includes('@') ? normalizeJid(rawB) : null;
-
-    if (normA && normB) {
-      if (normA === normB) return true;
-      try {
-        if (areJidsSameUser(normA, normB)) return true;
-      } catch {
-        // Continue to mapping check
-      }
-    }
-
-    const digitsA = normA ? extractUserPart(normA) : rawA.replace(/\D/g, '');
-    const digitsB = normB ? extractUserPart(normB) : rawB.replace(/\D/g, '');
-    if (!digitsA || !digitsB) return false;
-
-    // If both are bare digits or same domain, direct digit match
-    const typeA = normA ? (isLidJid(normA) ? 'lid' : 'pn') : 'unknown';
-    const typeB = normB ? (isLidJid(normB) ? 'lid' : 'pn') : 'unknown';
-    if ((typeA === typeB || typeA === 'unknown' || typeB === 'unknown') && digitsA === digitsB) {
+    // 1. Exact normalized JID match (handles device suffix stripping & bare PN vs PN JID)
+    if (clsA.norm && clsB.norm && clsA.norm === clsB.norm) {
       return true;
     }
 
-    // Cross-domain verified mapping lookup
-    const mappedLidForA = this.pnToLid.get(digitsA);
-    if (mappedLidForA && extractUserPart(mappedLidForA) === digitsB) return true;
+    // 2. Same-type comparison only
+    if (clsA.kind === clsB.kind) {
+      if (clsA.kind === 'other') {
+        return false;
+      }
+      if (clsA.norm && clsB.norm) {
+        try {
+          if (areJidsSameUser(clsA.norm, clsB.norm)) return true;
+        } catch {
+          // Fall through to exact same-type digit check
+        }
+      }
+      return clsA.digits === clsB.digits;
+    }
 
-    const mappedPnForA = this.lidToPn.get(digitsA);
-    if (mappedPnForA && extractUserPart(mappedPnForA) === digitsB) return true;
+    // 3. Cross-domain PN <-> LID matching requires an explicitly recorded verified mapping
+    if (clsA.kind === 'other' || clsB.kind === 'other') {
+      return false;
+    }
 
-    const mappedLidForB = this.pnToLid.get(digitsB);
-    if (mappedLidForB && extractUserPart(mappedLidForB) === digitsA) return true;
+    const pnDigits = clsA.kind === 'pn' ? clsA.digits : clsB.digits;
+    const lidDigits = clsA.kind === 'lid' ? clsA.digits : clsB.digits;
 
-    const mappedPnForB = this.lidToPn.get(digitsB);
-    if (mappedPnForB && extractUserPart(mappedPnForB) === digitsA) return true;
+    const mappedLid = this.pnToLid.get(pnDigits);
+    if (mappedLid && extractUserPart(mappedLid) === lidDigits) {
+      return true;
+    }
+
+    const mappedPn = this.lidToPn.get(lidDigits);
+    if (mappedPn && extractUserPart(mappedPn) === pnDigits) {
+      return true;
+    }
 
     return false;
   }
@@ -324,7 +392,8 @@ export class SessionIdentityStore {
         lidJid,
         pn: pnDigits,
         lid: lidJid ? extractUserPart(lidJid) : null,
-        verified: true
+        verified: true,
+        verificationStatus: 'verified'
       };
     }
 
@@ -362,7 +431,8 @@ export class SessionIdentityStore {
         lidJid: norm,
         pn: pnJid ? extractUserPart(pnJid) : null,
         lid: lidDigits,
-        verified: true
+        verified: true,
+        verificationStatus: 'verified'
       };
     }
 
@@ -370,50 +440,62 @@ export class SessionIdentityStore {
   }
 
   /**
-   * Resolves a numeric phone number input to a verified WhatsApp identity via cache,
-   * Baileys LID mapping store, and optional `sock.onWhatsApp`.
+   * Resolves a numeric phone number input to a WhatsApp identity via `sock.onWhatsApp`,
+   * cache, and Baileys LID mapping store.
+   * Explicitly distinguishes formatted-but-unverified numbers from WhatsApp-verified identities.
+   * Returns `null` when the phone number format is invalid or WhatsApp explicitly returns `exists: false`.
    */
   public async resolvePhoneNumber(rawPhone: string, sock?: any): Promise<ResolvedIdentity | null> {
     const cleanPhone = normalizePhoneNumber(rawPhone);
     if (!cleanPhone) return null;
 
     const candidateJid = `${cleanPhone}@s.whatsapp.net`;
-    let pnJid: string | null = candidateJid;
+    let pnJid: string = candidateJid;
     let lidJid = this.pnToLid.get(cleanPhone) || null;
-    let verified = Boolean(lidJid);
+    let verified = false;
+    let verificationStatus: IdentityVerificationStatus = 'unverified_lookup_unavailable';
+    let liveLookupRan = false;
 
     if (sock && typeof sock.onWhatsApp === 'function') {
+      liveLookupRan = true;
       try {
         const lookup = await sock.onWhatsApp(cleanPhone);
-        const match = Array.isArray(lookup) ? lookup[0] : null;
-        if (match && match.exists === false) {
-          return null;
-        }
-        if (match?.jid && isPnJid(match.jid)) {
-          pnJid = normalizeJid(match.jid) || candidateJid;
-          verified = true;
-        }
-        if (match?.lid && isLidJid(match.lid)) {
-          lidJid = normalizeJid(match.lid);
-          if (lidJid && pnJid) {
-            this.recordPair(pnJid, lidJid, sock);
+        if (!Array.isArray(lookup) || lookup.length === 0) {
+          verificationStatus = 'unverified_empty_result';
+        } else {
+          const match = lookup[0];
+          if (match && match.exists === false) {
+            return null;
           }
-          verified = true;
+          if (match && (match.exists === true || (match.jid && isPnJid(match.jid)))) {
+            if (match.jid && isPnJid(match.jid)) {
+              pnJid = normalizeJid(match.jid) || candidateJid;
+            }
+            if (match.lid && isLidJid(match.lid)) {
+              lidJid = normalizeJid(match.lid);
+              if (lidJid && pnJid) {
+                this.recordPair(pnJid, lidJid, sock);
+              }
+            }
+            verified = true;
+            verificationStatus = 'verified';
+          } else {
+            verificationStatus = 'unverified_empty_result';
+          }
         }
       } catch {
-        // If transient network lookup fails, keep normalized PN JID only if formatted validly
+        verificationStatus = 'unverified_lookup_error';
       }
     }
 
     const lidStore = sock?.signalRepository?.lidMapping;
-    if (!lidJid && pnJid && lidStore && typeof lidStore.getLIDForPN === 'function') {
+    if (!lidJid && lidStore && typeof lidStore.getLIDForPN === 'function') {
       try {
         const found = await lidStore.getLIDForPN(pnJid, { useUSync: false });
         if (found && isLidJid(found)) {
           lidJid = normalizeJid(found);
           if (lidJid) {
             this.recordPair(pnJid, lidJid);
-            verified = true;
           }
         }
       } catch {
@@ -421,14 +503,21 @@ export class SessionIdentityStore {
       }
     }
 
-    const finalPn = pnJid || candidateJid;
+    // If live onWhatsApp did not run, a verified PN<->LID mapping confirms the identity.
+    // If live onWhatsApp returned empty or threw, do NOT silently promote to verified.
+    if (!liveLookupRan && lidJid) {
+      verified = true;
+      verificationStatus = 'verified';
+    }
+
     return {
-      jid: finalPn,
-      pnJid: finalPn,
+      jid: pnJid,
+      pnJid,
       lidJid,
-      pn: extractUserPart(finalPn),
+      pn: extractUserPart(pnJid),
       lid: lidJid ? extractUserPart(lidJid) : null,
-      verified
+      verified,
+      verificationStatus
     };
   }
 }
@@ -458,13 +547,16 @@ export function isOwnerIdentity(
   }
 
   if (staticOwnerLids && staticOwnerLids.size > 0) {
-    const senderDigits = extractUserPart(senderJid);
-    if (isLidJid(senderJid) && staticOwnerLids.has(senderDigits)) {
-      return true;
-    }
-    const mappedLid = identityStore.getCachedLidForPn(senderJid);
-    if (mappedLid && staticOwnerLids.has(extractUserPart(mappedLid))) {
-      return true;
+    if (isLidJid(senderJid)) {
+      const senderDigits = extractUserPart(senderJid);
+      if (staticOwnerLids.has(senderDigits)) {
+        return true;
+      }
+    } else if (isPnJid(senderJid)) {
+      const mappedLid = identityStore.getCachedLidForPn(senderJid);
+      if (mappedLid && staticOwnerLids.has(extractUserPart(mappedLid))) {
+        return true;
+      }
     }
   }
 
@@ -481,7 +573,7 @@ export async function resolveLpcTargets(
   identityStore: SessionIdentityStore,
   sock?: any,
   groupJid?: string | null
-): Promise<{ targets: ResolvedIdentity[]; invalidTokens: string[] }> {
+): Promise<{ targets: ResolvedIdentity[]; invalidTokens: string[]; unverifiedTargets: ResolvedIdentity[] }> {
   const targets: ResolvedIdentity[] = [];
   const invalidTokens: string[] = [];
   const seenJids = new Set<string>();
@@ -548,5 +640,6 @@ export async function resolveLpcTargets(
     }
   }
 
-  return { targets, invalidTokens };
+  const unverifiedTargets = targets.filter(t => !t.verified);
+  return { targets, invalidTokens, unverifiedTargets };
 }

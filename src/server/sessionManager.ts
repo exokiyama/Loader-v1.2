@@ -1604,7 +1604,7 @@ export class WhatsAppBotInstance {
         }
 
         const rawTargetArgs = args.slice(1);
-        const { targets, invalidTokens } = await resolveLpcTargets(
+        const { targets, invalidTokens, unverifiedTargets } = await resolveLpcTargets(
           msg,
           rawTargetArgs,
           this.identityStore,
@@ -1614,7 +1614,7 @@ export class WhatsAppBotInstance {
 
         if (targets.length === 0) {
           const detail = invalidTokens.length > 0
-            ? `\nUnresolved/invalid target(s): ${invalidTokens.join(', ')}`
+            ? `\nUnresolved/unregistered target(s): ${invalidTokens.join(', ')}`
             : '';
           return reply(
             `❌ Please provide a valid phone number (with country code) or a real WhatsApp @mention.\n` +
@@ -1630,9 +1630,12 @@ export class WhatsAppBotInstance {
         this.runLpcSpam(chatJid, config);
 
         const skippedNote = invalidTokens.length > 0
-          ? `\n⚠️ Skipped invalid target(s): ${invalidTokens.join(', ')}`
+          ? `\n⚠️ Skipped invalid/unregistered target(s): ${invalidTokens.join(', ')}`
           : '';
-        await reply(`⚔️ *LPC ATTACK SHIFTED* - Flooding targeted tags (${resolvedJids.length} user(s)) with dynamic pings (8s/10s/12s delay).${skippedNote}`);
+        const unverifiedNote = unverifiedTargets.length > 0
+          ? `\n⚠️ Unverified number(s) (WhatsApp lookup could not confirm): ${unverifiedTargets.map(t => `+${t.pn || extractUserPart(t.jid)}`).join(', ')}`
+          : '';
+        await reply(`⚔️ *LPC ATTACK SHIFTED* - Flooding targeted tags (${resolvedJids.length} user(s)) with dynamic pings (8s/10s/12s delay).${skippedNote}${unverifiedNote}`);
         break;
       }
 
