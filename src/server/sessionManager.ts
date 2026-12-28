@@ -348,11 +348,14 @@ export class WhatsAppBotInstance {
   private pendingPairPhone: string | null = null;
   private pairingRequestedForPhone: string | null = null;
   private pairingInFlight: Promise<string | null> | null = null;
+  private pairingInFlightGeneration: number | null = null;
+  private pairingInFlightSock: any = null;
   private isLoggedOut = false;
 
-  // In-memory session config cache + batched stats flush
+  // In-memory session config cache + monotonic epoch + batched stats flush
   private cachedConfig: BotSession | null = null;
   private configCachedAt = 0;
+  private configEpoch = 0;
   private readonly configCacheTtlMs = 15_000;
   private statsDirty = false;
   private statsFlushTimer: NodeJS.Timeout | null = null;
@@ -367,17 +370,12 @@ export class WhatsAppBotInstance {
 
   // Exponential backoff and recovery state
   private reconnectAttempts = 0;
-  private haxChatJid: string | null = null;
 
   // Local active loop state timers (per-chat Maps prevent overwritten/leaked intervals)
   private leakIntervals = new Map<string, NodeJS.Timeout>();
   private mentIntervals = new Map<string, NodeJS.Timeout>();
   private leakChats = new Set<string>();
   private mentChats = new Set<string>();
-
-  // Custom Hater spamming loop state
-  private isHaxRunning = false;
-  private haxTimer: NodeJS.Timeout | null = null;
 
   // Bounded one-time LPC mention state & rate limits (no repeating/flooding timers)
   private lpcLastSentByChat = new Map<string, number>();
@@ -401,39 +399,78 @@ export class WhatsAppBotInstance {
     this.sessionId = sessionId;
   }
 
+  private isGuardCurrent(guard?: { generation: number; sock?: any; expectClosed?: boolean }): boolean {
+    if (!guard) return true;
+    if (guard.generation !== this.connectGeneration) return false;
+    if (guard.expectClosed) return this.sock === null;
+    if (guard.sock !== undefined) return this.sock === guard.sock;
+    return true;
+  }
+
   public invalidateConfigCache(): void {
+    this.configEpoch++;
     this.cachedConfig = null;
     this.configCachedAt = 0;
   }
 
-  public async getSessionConfig(forceRefresh = false): Promise<BotSession | null> {
+  public async getSessionConfig(
+    forceRefresh = false,
+    guard?: { generation: number; sock?: any; expectClosed?: boolean }
+  ): Promise<BotSession | null> {
+    if (!this.isGuardCurrent(guard)) return null;
     const now = Date.now();
     if (!forceRefresh && this.cachedConfig && now - this.configCachedAt < this.configCacheTtlMs) {
       return this.cachedConfig;
     }
+    const startEpoch = this.configEpoch;
+    const startGeneration = this.connectGeneration;
     const raw = await getSession(this.sessionId);
+    if (!this.isGuardCurrent(guard)) return null;
+    if (startGeneration !== this.connectGeneration) return null;
     if (!raw) {
-      this.cachedConfig = null;
+      if (this.configEpoch === startEpoch) {
+        this.cachedConfig = null;
+        this.configCachedAt = 0;
+      }
       return null;
     }
     const normalized = applySessionDefaults(raw);
-    this.cachedConfig = normalized;
-    this.configCachedAt = now;
+    if (this.configEpoch === startEpoch) {
+      this.cachedConfig = normalized;
+      this.configCachedAt = Date.now();
+    } else if (this.cachedConfig) {
+      return this.cachedConfig;
+    }
     return normalized;
   }
 
-  private async updateConfigFields(fields: Partial<BotSession>): Promise<BotSession | null> {
-    const current = (await this.getSessionConfig()) || (await getSession(this.sessionId));
+  private async updateConfigFields(
+    fields: Partial<BotSession>,
+    guard?: { generation: number; sock?: any; expectClosed?: boolean }
+  ): Promise<BotSession | null> {
+    if (!this.isGuardCurrent(guard)) return null;
+    const currentFromCache = await this.getSessionConfig(false, guard);
+    if (!this.isGuardCurrent(guard)) return null;
+    const current = currentFromCache || (await getSession(this.sessionId));
+    if (!this.isGuardCurrent(guard)) return null;
     if (!current) return null;
+
     const merged: BotSession = applySessionDefaults({
       ...current,
       ...fields,
       stats: fields.stats ? { ...current.stats, ...fields.stats } : current.stats,
       delays: fields.delays ? { ...current.delays, ...fields.delays } : current.delays
     });
+
+    const shouldCommit = guard ? () => this.isGuardCurrent(guard) : undefined;
+    if (shouldCommit && !shouldCommit()) return null;
+
+    await saveSession(merged, shouldCommit ? { shouldCommit } : undefined);
+    if (shouldCommit && !shouldCommit()) return null;
+
+    this.configEpoch++;
     this.cachedConfig = merged;
     this.configCachedAt = Date.now();
-    await saveSession(merged);
     return merged;
   }
 
@@ -447,11 +484,16 @@ export class WhatsAppBotInstance {
     this.statsFlushTimer.unref?.();
   }
 
-  private async flushStats(): Promise<void> {
+  private async flushStats(guard?: { generation: number; sock?: any; expectClosed?: boolean }): Promise<void> {
+    if (!this.isGuardCurrent(guard)) return;
     if (!this.statsDirty || !this.cachedConfig) return;
     this.statsDirty = false;
     const statsSnapshot = { ...this.cachedConfig.stats };
-    await updateSessionFields(this.sessionId, { stats: statsSnapshot }).catch(() => {});
+    await updateSessionFields(
+      this.sessionId,
+      { stats: statsSnapshot },
+      guard ? { shouldCommit: () => this.isGuardCurrent(guard) } : undefined
+    ).catch(() => {});
   }
 
   private recordSentMessageId(sent: any): void {
@@ -551,61 +593,103 @@ export class WhatsAppBotInstance {
     }
   }
 
+  private clearPairingInFlight(): void {
+    this.pairingInFlight = null;
+    this.pairingInFlightGeneration = null;
+    this.pairingInFlightSock = null;
+  }
+
   private async requestCustomPairingCode(phone: string, generation: number): Promise<string | null> {
-    if (generation !== this.connectGeneration || !this.sock) return null;
+    const targetSock = this.sock;
+    if (generation !== this.connectGeneration || !targetSock) return null;
 
     const cleanPhone = normalizePhoneNumber(phone);
     if (!cleanPhone) {
       await this.addLog('error', 'Invalid phone number provided for pairing. Use 7-15 digits with country code.');
-      this.emitStatus('Error', 'Invalid phone number for pairing.');
+      if (generation === this.connectGeneration && this.sock === targetSock) {
+        this.emitStatus('Error', 'Invalid phone number for pairing.');
+      }
       return null;
     }
+
+    if (generation !== this.connectGeneration || this.sock !== targetSock) return null;
 
     if (this.pairingRequestedForPhone === cleanPhone && this.pairingCode) {
       return this.pairingCode;
     }
 
-    // Share any in-flight request so concurrent QR events never trigger duplicate Baileys calls
-    if (this.pairingInFlight && this.pairingRequestedForPhone === cleanPhone) {
+    // Share any in-flight request for the exact same generation and active socket only
+    if (
+      this.pairingInFlight &&
+      this.pairingRequestedForPhone === cleanPhone &&
+      this.pairingInFlightGeneration === generation &&
+      this.pairingInFlightSock === targetSock
+    ) {
       return this.pairingInFlight;
     }
 
     this.pairingRequestedForPhone = cleanPhone;
     const reqPromise = (async (): Promise<string | null> => {
       await this.addLog('sys', `Requesting custom pairing code (${CUSTOM_PAIRING_CODE}) for +${cleanPhone}...`);
+      // Re-verify generation and exact captured socket identity after every await before issuing request
+      if (generation !== this.connectGeneration || this.sock !== targetSock) {
+        return null;
+      }
       try {
-        const code = await this.sock.requestPairingCode(cleanPhone, CUSTOM_PAIRING_CODE);
-        if (generation !== this.connectGeneration) return null;
+        const code = await targetSock.requestPairingCode(cleanPhone, CUSTOM_PAIRING_CODE);
+        if (generation !== this.connectGeneration || this.sock !== targetSock) return null;
         this.pairingCode = code || CUSTOM_PAIRING_CODE;
         this.emitPairingCode(this.pairingCode);
         await this.addLog('success', `Pairing code ready: ${this.pairingCode}. Enter it in WhatsApp > Linked Devices (waiting for phone confirmation).`);
         return this.pairingCode;
       } catch (err: any) {
-        if (generation === this.connectGeneration) {
+        if (generation === this.connectGeneration && this.sock === targetSock) {
           this.pairingRequestedForPhone = null;
           const friendly = this.formatPairingError(err);
           await this.addLog('error', friendly);
-          this.emitStatus('Error', friendly);
+          if (generation === this.connectGeneration && this.sock === targetSock) {
+            this.emitStatus('Error', friendly);
+          }
         }
         return null;
       } finally {
         if (this.pairingInFlight === reqPromise) {
-          this.pairingInFlight = null;
+          this.clearPairingInFlight();
         }
       }
     })();
 
     this.pairingInFlight = reqPromise;
+    this.pairingInFlightGeneration = generation;
+    this.pairingInFlightSock = targetSock;
     return reqPromise;
   }
 
-  private async registerConnectedOwner(botJid: string | null, botLid: string | null): Promise<string> {
+  private isCurrentConnection(generation: number, sock: any): boolean {
+    return generation === this.connectGeneration && this.sock === sock;
+  }
+
+  private isCurrentClosedConnection(generation: number): boolean {
+    return generation === this.connectGeneration && this.sock === null;
+  }
+
+  private async registerConnectedOwner(
+    botJid: string | null,
+    botLid: string | null,
+    generation: number,
+    sock: any
+  ): Promise<string | null> {
+    if (!this.isCurrentConnection(generation, sock)) return null;
+    const guard = { generation, sock };
+
     const botNum = botJid ? extractUserPart(botJid) : '';
     if (botJid && botLid) {
-      this.identityStore.recordPair(botJid, botLid, this.sock);
+      this.identityStore.recordPair(botJid, botLid, sock);
     }
 
-    const current = await this.getSessionConfig(true);
+    const current = await this.getSessionConfig(true, guard);
+    if (!this.isCurrentConnection(generation, sock)) return null;
+
     if (current) {
       const nextOwners = Array.isArray(current.owners) ? [...current.owners] : [];
       if (botNum) {
@@ -614,35 +698,47 @@ export class WhatsAppBotInstance {
           nextOwners.push(botNum);
         }
       }
-      await this.updateConfigFields({
+      const saved = await this.updateConfigFields({
         status: 'Connected',
         phoneNumber: botNum || current.phoneNumber,
         owners: nextOwners,
         errorReason: undefined,
         stats: { ...current.stats, start: Date.now() }
-      });
+      }, guard);
+      if (!saved || !this.isCurrentConnection(generation, sock)) return null;
     } else {
-      await updateSessionFields(this.sessionId, {
-        status: 'Connected',
-        phoneNumber: botNum,
-        errorReason: undefined
-      }).catch(() => {});
+      await updateSessionFields(
+        this.sessionId,
+        {
+          status: 'Connected',
+          phoneNumber: botNum,
+          errorReason: undefined
+        },
+        { shouldCommit: () => this.isCurrentConnection(generation, sock) }
+      ).catch(() => {});
     }
 
+    if (!this.isCurrentConnection(generation, sock)) return null;
     return botNum;
   }
 
-  private async flushPendingMessages(generation: number): Promise<void> {
+  private async flushPendingMessages(generation: number, sock?: any): Promise<void> {
     if (this.pendingMessages.length === 0) return;
+    if (generation !== this.connectGeneration || !this.isConnected || (sock !== undefined && this.sock !== sock)) {
+      return;
+    }
     const queued = this.pendingMessages.splice(0, this.pendingMessages.length);
     await this.addLog('info', `Processing ${queued.length} queued message(s) received during connection handshake...`);
     for (const msg of queued) {
-      if (generation !== this.connectGeneration || !this.isConnected) {
+      if (generation !== this.connectGeneration || !this.isConnected || (sock !== undefined && this.sock !== sock)) {
         break;
       }
       try {
         await this.processMessage(msg);
       } catch (err: any) {
+        if (generation !== this.connectGeneration || (sock !== undefined && this.sock !== sock)) {
+          break;
+        }
         await this.addLog('error', `Queued message processing error: ${err?.message || 'unknown'}`);
       }
     }
@@ -700,16 +796,18 @@ export class WhatsAppBotInstance {
     this.qrCode = null;
     this.pairingCode = null;
     this.pairingRequestedForPhone = null;
-    this.pairingInFlight = null;
+    this.clearPairingInFlight();
 
     // Validate phone number upfront when pairing is requested
+    const preGeneration = this.connectGeneration;
     if (phoneNumberToPair !== undefined && phoneNumberToPair !== null && String(phoneNumberToPair).trim() !== '') {
       const normalizedPhone = normalizePhoneNumber(String(phoneNumberToPair));
       if (!normalizedPhone) {
         const msg = 'Invalid phone number format. Provide 7-15 digits with country code (no letters).';
         await this.addLog('error', msg);
+        if (this.connectGeneration !== preGeneration) return;
         this.emitStatus('Error', msg);
-        await this.updateConfigFields({ status: 'Error', errorReason: msg }).catch(() => {});
+        await this.updateConfigFields({ status: 'Error', errorReason: msg }, { generation: preGeneration }).catch(() => {});
         return;
       }
       this.pendingPairPhone = normalizedPhone;
@@ -724,6 +822,7 @@ export class WhatsAppBotInstance {
 
     this.isLoggedOut = false;
     this.isConnecting = true;
+    this.configEpoch++;
     const generation = ++this.connectGeneration;
 
     // Cleanly detach listeners and terminate any previous socket before opening a new one
@@ -737,15 +836,24 @@ export class WhatsAppBotInstance {
       this.sock = null;
     }
 
+    let createdSock: any = null;
     try {
       // Ensure session configuration (including processFromMe default) is loaded before connecting
-      await this.getSessionConfig(true);
+      await this.getSessionConfig(true, { generation });
+      if (generation !== this.connectGeneration) {
+        return;
+      }
       await this.addLog('sys', 'Initializing database credentials framework...');
+      if (generation !== this.connectGeneration) {
+        return;
+      }
       const { state, saveCreds } = await useDatabaseAuthState(this.sessionId);
+      if (generation !== this.connectGeneration) {
+        return;
+      }
       const version = await getBaileysVersionCached();
 
       if (generation !== this.connectGeneration) {
-        this.isConnecting = false;
         return;
       }
 
@@ -764,50 +872,55 @@ export class WhatsAppBotInstance {
         keepAliveIntervalMs: 30000,
         getMessage: async () => undefined
       });
+      createdSock = sock;
       this.sock = sock;
 
       this.attachSocketListener(sock, 'creds.update', () => {
-        if (generation !== this.connectGeneration) return;
+        if (!this.isCurrentConnection(generation, sock)) return;
         saveCreds();
       });
 
       this.attachSocketListener(sock, 'lid-mapping.update', (mapping: any) => {
-        if (generation !== this.connectGeneration) return;
+        if (!this.isCurrentConnection(generation, sock)) return;
         if (mapping?.pn && mapping?.lid) {
           this.identityStore.recordPair(mapping.pn, mapping.lid, sock);
         }
       });
 
       this.attachSocketListener(sock, 'contacts.upsert', (contacts: any[]) => {
-        if (generation !== this.connectGeneration) return;
+        if (!this.isCurrentConnection(generation, sock)) return;
         this.identityStore.recordFromContacts(contacts, sock);
       });
 
       this.attachSocketListener(sock, 'contacts.update', (contacts: any[]) => {
-        if (generation !== this.connectGeneration) return;
+        if (!this.isCurrentConnection(generation, sock)) return;
         this.identityStore.recordFromContacts(contacts, sock);
       });
 
       this.attachSocketListener(sock, 'connection.update', async (update: any) => {
-        if (generation !== this.connectGeneration) return;
+        if (!this.isCurrentConnection(generation, sock)) return;
         const { connection, lastDisconnect, qr } = update;
 
         if (qr) {
+          if (!this.isCurrentConnection(generation, sock)) return;
           this.qrCode = qr;
           if (this.onQRCallback) this.onQRCallback(qr);
           await this.addLog('info', 'New WhatsApp Web QR credential code generated.');
+          if (!this.isCurrentConnection(generation, sock)) return;
 
           if (this.pendingPairPhone && !state.creds.registered) {
             await this.requestCustomPairingCode(this.pendingPairPhone, generation);
+            if (!this.isCurrentConnection(generation, sock)) return;
           }
         }
 
         if (connection === 'open') {
+          if (!this.isCurrentConnection(generation, sock)) return;
           this.qrCode = null;
           this.pairingCode = null;
           this.pendingPairPhone = null;
           this.pairingRequestedForPhone = null;
-          this.pairingInFlight = null;
+          this.clearPairingInFlight();
           this.isConnected = true;
           this.isConnecting = false;
           this.reconnectAttempts = 0;
@@ -818,44 +931,50 @@ export class WhatsAppBotInstance {
 
           const botJid = normalizeJid(sock.user?.id);
           const botLid = normalizeJid(sock.user?.lid);
-          const botNum = await this.registerConnectedOwner(botJid, botLid);
+          const botNum = await this.registerConnectedOwner(botJid, botLid, generation, sock);
+          if (botNum === null || !this.isCurrentConnection(generation, sock)) return;
 
           this.emitStatus('Connected');
           await this.addLog('success', `Connection established! Linked account: +${botNum || 'unknown'} (auto-registered as owner).`);
+          if (!this.isCurrentConnection(generation, sock)) return;
 
           // Process any messages buffered during the connecting->connected transition
-          this.flushPendingMessages(generation).catch((err) => {
+          this.flushPendingMessages(generation, sock).catch((err) => {
             console.error(`[Session ${this.sessionId}] flushPendingMessages error:`, err?.message || err);
           });
 
-          // Restore active background loops (LPC loops are permanently disabled)
-          this.recoverActiveLoops().catch((err) => {
+          // Restore active background loops (Hax and LPC repeating loops are permanently disabled)
+          this.recoverActiveLoops(generation, sock).catch((err) => {
             console.error(`[StateRecovery] recoverActiveLoops failed:`, err);
           });
         }
 
         if (connection === 'connecting') {
+          if (!this.isCurrentConnection(generation, sock)) return;
           this.isConnecting = true;
           this.emitStatus('Connecting');
-          await this.updateConfigFields({ status: 'Connecting' }).catch(() => {});
+          await this.updateConfigFields({ status: 'Connecting' }, { generation, sock }).catch(() => {});
+          if (!this.isCurrentConnection(generation, sock)) return;
           await this.addLog('info', 'Client handshaking with WhatsApp servers...');
         }
 
         if (connection === 'close') {
+          // Validate generation and socket identity BEFORE mutating any session state
+          if (!this.isCurrentConnection(generation, sock)) return;
+
           this.isConnected = false;
           this.isConnecting = false;
           this.pendingMessages = [];
-          this.pairingInFlight = null;
+          this.clearPairingInFlight();
           this.cancelActiveLpc();
-          await this.flushStats().catch(() => {});
+          await this.flushStats({ generation, sock }).catch(() => {});
 
-          if (generation !== this.connectGeneration) return;
+          if (!this.isCurrentConnection(generation, sock)) return;
 
           // Always detach listeners from the closed socket before waiting for backoff/reconnect
-          if (this.sock === sock) {
-            this.detachSocketListeners();
-            this.sock = null;
-          }
+          this.detachSocketListeners();
+          this.sock = null;
+          const closedGuard = { generation, expectClosed: true };
 
           const statusCode = lastDisconnect?.error?.output?.statusCode;
           let reason = `Disconnection (Code: ${statusCode ?? 'unknown'})`;
@@ -868,8 +987,10 @@ export class WhatsAppBotInstance {
             this.reconnectAttempts = 0;
             this.identityStore.clear();
             this.emitStatus('Disconnected', reason);
-            await this.updateConfigFields({ status: 'Disconnected', errorReason: reason }).catch(() => {});
+            await this.updateConfigFields({ status: 'Disconnected', errorReason: reason }, closedGuard).catch(() => {});
+            if (!this.isCurrentClosedConnection(generation)) return;
             await this.addLog('error', 'Session logged out from device. Auto-reconnect halted.');
+            if (!this.isCurrentClosedConnection(generation)) return;
             this.shutdown(false);
             return;
           }
@@ -878,38 +999,45 @@ export class WhatsAppBotInstance {
             const delayMs = Math.min(Math.pow(2, this.reconnectAttempts) * 3000 + Math.floor(Math.random() * 1500), 120000);
             this.reconnectAttempts++;
             this.emitStatus('Connecting');
-            await this.updateConfigFields({ status: 'Connecting', errorReason: undefined }).catch(() => {});
+            await this.updateConfigFields({ status: 'Connecting', errorReason: undefined }, closedGuard).catch(() => {});
+            if (!this.isCurrentClosedConnection(generation)) return;
             await this.addLog('info', `WhatsApp requested restart (Code 515). Reconnecting in ${Math.round(delayMs / 1000)}s...`);
-            this.scheduleReconnect(delayMs);
+            if (!this.isCurrentClosedConnection(generation)) return;
+            this.scheduleReconnect(delayMs, generation);
             return;
           }
 
           if (statusCode === DisconnectReason.connectionReplaced || statusCode === 440) {
             reason = 'Connection replaced by another active session or deployment.';
             this.emitStatus('Disconnected', reason);
-            await this.updateConfigFields({ status: 'Disconnected', errorReason: reason }).catch(() => {});
+            await this.updateConfigFields({ status: 'Disconnected', errorReason: reason }, closedGuard).catch(() => {});
+            if (!this.isCurrentClosedConnection(generation)) return;
             const delayMs = Math.min(Math.pow(2, this.reconnectAttempts) * 30000 + Math.floor(Math.random() * 5000), 180000);
             this.reconnectAttempts++;
             await this.addLog('warn', `Session replaced (Code 440). Reconnecting in ${Math.round(delayMs / 1000)}s...`);
-            this.scheduleReconnect(delayMs);
+            if (!this.isCurrentClosedConnection(generation)) return;
+            this.scheduleReconnect(delayMs, generation);
             return;
           }
 
           this.emitStatus('Disconnected', reason);
-          await this.updateConfigFields({ status: 'Disconnected', errorReason: reason }).catch(() => {});
+          await this.updateConfigFields({ status: 'Disconnected', errorReason: reason }, closedGuard).catch(() => {});
+          if (!this.isCurrentClosedConnection(generation)) return;
 
           const delayMs = Math.min(Math.pow(2, this.reconnectAttempts) * 5000 + Math.floor(Math.random() * 2000), 180000);
           this.reconnectAttempts++;
           await this.addLog('warn', `Session disconnected: ${reason}. Reconnecting in ${Math.round(delayMs / 1000)}s...`);
-          this.scheduleReconnect(delayMs);
+          if (!this.isCurrentClosedConnection(generation)) return;
+          this.scheduleReconnect(delayMs, generation);
         }
       });
 
       this.attachSocketListener(sock, 'messages.upsert', async ({ messages, type }: any) => {
-        if (generation !== this.connectGeneration) return;
+        if (!this.isCurrentConnection(generation, sock)) return;
         if (type !== 'notify' || !Array.isArray(messages)) return;
 
         for (const msg of messages) {
+          if (!this.isCurrentConnection(generation, sock)) return;
           try {
             if (!msg || !msg.message) continue;
             const msgId = msg.key?.id;
@@ -929,31 +1057,41 @@ export class WhatsAppBotInstance {
 
             await this.processMessage(msg);
           } catch (err: any) {
+            if (!this.isCurrentConnection(generation, sock)) return;
             console.error(`[Session ${this.sessionId}] Message handler error:`, err?.message || err);
             await this.addLog('error', `Message processing error: ${err?.message || 'unknown'}`);
           }
         }
       });
     } catch (err: any) {
-      if (generation !== this.connectGeneration) return;
+      const errGuard = createdSock ? { generation, sock: createdSock } : { generation };
+      if (!this.isGuardCurrent(errGuard)) return;
       this.isConnected = false;
       this.isConnecting = false;
-      this.pairingInFlight = null;
+      this.clearPairingInFlight();
       const msg = err?.message || 'Connection failed';
       await this.addLog('error', `Connection workflow crash: ${msg}`);
+      if (!this.isGuardCurrent(errGuard)) return;
       this.emitStatus('Error', msg);
-      await this.updateConfigFields({ status: 'Error', errorReason: msg }).catch(() => {});
+      await this.updateConfigFields({ status: 'Error', errorReason: msg }, errGuard).catch(() => {});
     }
   }
 
-  private scheduleReconnect(delayMs: number): void {
+  private scheduleReconnect(delayMs: number, expectedGeneration?: number): void {
     if (this.isLoggedOut) return;
+    if (expectedGeneration !== undefined && expectedGeneration !== this.connectGeneration) return;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
     }
+    const targetGeneration = expectedGeneration ?? this.connectGeneration;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (!this.isLoggedOut && !this.isConnected && !this.isConnecting) {
+      if (
+        !this.isLoggedOut &&
+        !this.isConnected &&
+        !this.isConnecting &&
+        targetGeneration === this.connectGeneration
+      ) {
         this.connect().catch((err) => {
           console.error(`[Session ${this.sessionId}] Scheduled reconnect failed:`, err?.message || err);
         });
@@ -1190,55 +1328,7 @@ export class WhatsAppBotInstance {
     return texts[Math.floor(Math.random() * texts.length)];
   }
 
-  private async runHaxSpam(chatJid: string, config: BotSession) {
-    if (!this.isHaxRunning || !this.isConnected) {
-      return;
-    }
-
-    try {
-      const haters = config.haterNames || [];
-      if (haters.length === 0) {
-        await this.addLog('warn', 'Hax spam: No active hater names registered.');
-        await this.sendSafe(chatJid, { text: '⚠️ [HAXTANX WA Admin] Please register at least one hater first using %addhater <name>' });
-        this.isHaxRunning = false;
-        return;
-      }
-      const activeHater = haters[Math.floor(Math.random() * haters.length)];
-
-      const spamLines = readLinesFromFile(HATER_FILE_PATH);
-      if (spamLines.length === 0) {
-        await this.addLog('warn', 'Hax spam: hater.txt is empty.');
-        this.isHaxRunning = false;
-        return;
-      }
-      const rawText = spamLines[Math.floor(Math.random() * spamLines.length)];
-
-      const watermark = getRandomWatermark();
-      const textToSend = `*${activeHater}*\n\n💬 ${rawText}\n\n${watermark}`;
-
-      await this.sendSafe(chatJid, { text: textToSend });
-      await this.addLog('success', `Hax spam sent targeting ${activeHater}`);
-
-      const sessionRef = doc(db, 'sessions', this.sessionId);
-      await updateDoc(sessionRef, { 'stats.replies': config.stats.replies + 1 }).catch(() => {});
-
-    } catch (err: any) {
-      await this.addLog('error', `Hax loop error: ${err.message}`);
-    }
-
-    const defaultDelays = [9000, 12000, 15000];
-    const delayMs = config.delays?.hax 
-      ? (config.delays.hax * 1000) 
-      : defaultDelays[Math.floor(Math.random() * defaultDelays.length)];
-    
-    this.haxTimer = setTimeout(async () => {
-      const sessionRef = doc(db, 'sessions', this.sessionId);
-      const snap = await getDoc(sessionRef);
-      if (snap.exists() && this.isHaxRunning) {
-        this.runHaxSpam(chatJid, snap.data() as BotSession);
-      }
-    }, delayMs);
-  }
+  // Legacy indefinite automated Hax spam loop is permanently disabled.
 
   private cancelActiveLpc(): boolean {
     if (this.lpcAbortController) {
@@ -1279,6 +1369,10 @@ export class WhatsAppBotInstance {
    * Safe, bounded, one-time user-initiated mention ping.
    * Never loops on a timer, enforces strict rate limits, caps targets per call,
    * and refuses to mention unverified identities.
+   * Note: `AbortController` provides cooperative cancellation only—it prevents
+   * sending when triggered before `sock.sendMessage()` begins, but cannot abort
+   * Baileys lookup calls (`onWhatsApp` / `groupMetadata`) or retract a
+   * `sock.sendMessage()` call that has already started.
    */
   public async sendLpcMentionOnce(
     chatJid: string,
@@ -1293,8 +1387,12 @@ export class WhatsAppBotInstance {
     truncatedCount: number;
     error?: string;
     cancelled?: boolean;
+    sendStarted?: boolean;
   }> {
-    if (!this.sock || !this.isConnected) {
+    const activeSock = this.sock;
+    const generation = this.connectGeneration;
+
+    if (!activeSock || !this.isConnected) {
       return {
         sent: false,
         mentionedJids: [],
@@ -1305,34 +1403,35 @@ export class WhatsAppBotInstance {
       };
     }
 
-    const rate = this.checkLpcRateLimit(chatJid);
-    if (!rate.allowed) {
+    const initialRate = this.checkLpcRateLimit(chatJid);
+    if (!initialRate.allowed) {
       return {
         sent: false,
         mentionedJids: [],
         skippedInvalid: [],
         skippedUnverified: [],
         truncatedCount: 0,
-        error: rate.reason
+        error: initialRate.reason
       };
     }
 
-    // Cancel any previous in-flight LPC lookup for this session
+    // Cancel any previous pending LPC send for this session before starting a new one
     this.cancelActiveLpc();
     const controller = new AbortController();
     this.lpcAbortController = controller;
+    let sendStarted = false;
 
     try {
       const { targets, invalidTokens, unverifiedTargets } = await resolveLpcTargets(
         msg,
         rawTargetArgs,
         this.identityStore,
-        this.sock,
+        activeSock,
         isGroup ? chatJid : null
       );
 
-      if (controller.signal.aborted) {
-        return { sent: false, mentionedJids: [], skippedInvalid: invalidTokens, skippedUnverified: [], truncatedCount: 0, cancelled: true };
+      if (controller.signal.aborted || !this.isCurrentConnection(generation, activeSock) || !this.isConnected) {
+        return { sent: false, mentionedJids: [], skippedInvalid: invalidTokens, skippedUnverified: [], truncatedCount: 0, cancelled: true, sendStarted: false };
       }
 
       // Strictly refuse to target unverified identities
@@ -1355,14 +1454,29 @@ export class WhatsAppBotInstance {
       const mentionJids = cappedTargets.map(t => t.jid);
       const mentionsStr = mentionJids.map(j => `@${extractUserPart(j)}`).join(' ');
 
-      if (controller.signal.aborted || !this.isConnected || !this.sock) {
-        return { sent: false, mentionedJids: [], skippedInvalid: invalidTokens, skippedUnverified, truncatedCount, cancelled: true };
+      // Re-check cancellation, connection generation, active socket identity, and rate limits immediately before sending
+      if (controller.signal.aborted || !this.isCurrentConnection(generation, activeSock) || !this.isConnected) {
+        return { sent: false, mentionedJids: [], skippedInvalid: invalidTokens, skippedUnverified, truncatedCount, cancelled: true, sendStarted: false };
+      }
+
+      const finalRate = this.checkLpcRateLimit(chatJid);
+      if (!finalRate.allowed) {
+        return {
+          sent: false,
+          mentionedJids: [],
+          skippedInvalid: invalidTokens,
+          skippedUnverified,
+          truncatedCount: 0,
+          error: finalRate.reason
+        };
       }
 
       const now = Date.now();
       this.lpcLastSentByChat.set(chatJid, now);
       this.lpcCallTimestamps.push(now);
 
+      // Past this boundary, cancellation is cooperative only and cannot retract the in-flight send
+      sendStarted = true;
       await this.sendSafe(chatJid, {
         text: `📌 Ping: ${mentionsStr}`,
         mentions: mentionJids
@@ -1380,15 +1494,17 @@ export class WhatsAppBotInstance {
         mentionedJids: mentionJids,
         skippedInvalid: invalidTokens,
         skippedUnverified,
-        truncatedCount
+        truncatedCount,
+        cancelled: false,
+        sendStarted: true
       };
     } catch (err: any) {
-      if (controller.signal.aborted) {
-        return { sent: false, mentionedJids: [], skippedInvalid: [], skippedUnverified: [], truncatedCount: 0, cancelled: true };
+      if (!sendStarted && (controller.signal.aborted || !this.isCurrentConnection(generation, activeSock))) {
+        return { sent: false, mentionedJids: [], skippedInvalid: [], skippedUnverified: [], truncatedCount: 0, cancelled: true, sendStarted: false };
       }
       const errMsg = err?.message || 'Unknown LPC error';
-      await this.addLog('error', `[LPC] One-time mention failed: ${errMsg}`);
-      return { sent: false, mentionedJids: [], skippedInvalid: [], skippedUnverified: [], truncatedCount: 0, error: errMsg };
+      await this.addLog('error', `[LPC] One-time mention failed${sendStarted ? ' (send already started; cancellation cannot retract it)' : ''}: ${errMsg}`);
+      return { sent: false, mentionedJids: [], skippedInvalid: [], skippedUnverified: [], truncatedCount: 0, error: errMsg, cancelled: false, sendStarted };
     } finally {
       if (this.lpcAbortController === controller) {
         this.lpcAbortController = null;
@@ -1442,9 +1558,9 @@ export class WhatsAppBotInstance {
         }
 
         const rawPhone = args[1]?.trim();
-        const phone = rawPhone?.replace(/\D/g, '');
-        if (!phone || phone.length < 10 || phone.length > 15) {
-          return reply(`❌ Usage: ${prefix}addbot 92XXXXXXXXXX (Include country code, no + or spaces)`);
+        const phone = normalizePhoneNumber(rawPhone);
+        if (!phone) {
+          return reply(`❌ Invalid phone number. Usage: ${prefix}addbot 92XXXXXXXXXX (7-15 valid digits with country code, no letters)`);
         }
 
         const activeSessions = SessionManager.getActiveSessionIds();
@@ -1465,7 +1581,6 @@ export class WhatsAppBotInstance {
           delays: {
             ment: 10,
             leak: 30,
-            hax: 12,
             lpc: 10,
             htr: 2,
             temp: 5
@@ -1530,7 +1645,7 @@ export class WhatsAppBotInstance {
           `◽ \`${activePrefix}ping\` - Check live handshake latency\n` +
           `◽ \`${activePrefix}pre <char>\` - Change prefix (e.g. \`${activePrefix}pre !\`)\n` +
           `◽ \`${activePrefix}stats\` - View session logs & metrics\n` +
-          `◽ \`${activePrefix}set del <type> <seconds>\` - Set latency delay for [ment|hax|lpc|leak|htr|temp]\n\n` +
+          `◽ \`${activePrefix}set del <type> <seconds>\` - Set latency delay for [ment|lpc|leak|htr|temp]\n\n` +
           `👑 *👤 𝙊𝙒𝙉𝙀𝙍𝙎𝙃𝙄𝙋:*\n` +
           `◽ \`${activePrefix}owners\` - Show registered bot owners\n` +
           `◽ \`${activePrefix}addowner <phone>\` - Add new admin owner\n` +
@@ -1548,8 +1663,8 @@ export class WhatsAppBotInstance {
           `◽ \`${activePrefix}mute\` - Enable reply trackers (tag user)\n` +
           `◽ \`${activePrefix}unmute\` - Deactivate reply tracking\n\n` +
           `👿 *🔥 𝙃𝘼𝙏𝙀𝙍 𝙎𝙋𝘼𝙈 规:*\n` +
-          `◽ \`hax start\` / \`${activePrefix}hax start\` - Boot fast hater loops (9s/12s/15s)\n` +
-          `◽ \`stop hax\` / \`${activePrefix}hax stop\` - Shutdown hater loops\n` +
+          `◽ \`hax start\` / \`${activePrefix}hax start\` - Disabled (automated repeating Hax loops are permanently disabled)\n` +
+          `◽ \`stop hax\` / \`${activePrefix}hax stop\` - Disabled (no repeating Hax loop is active)\n` +
           `◽ \`${activePrefix}addhatxt <text>\` - Append line inside hater.txt\n` +
           `◽ \`${activePrefix}rmhatxt <text>\` - Remove line from hater.txt\n` +
           `◽ \`${activePrefix}addtext <text>\` - (Legacy) Append hater line\n` +
@@ -1699,23 +1814,13 @@ export class WhatsAppBotInstance {
       case 'hax': {
         const action = args[1]?.toLowerCase();
         if (action === 'start') {
-          if (this.isHaxRunning) return reply('⚠️ [Hax Alert] Spammer loop already booted and running!');
-          this.isHaxRunning = true;
-          this.haxChatJid = chatJid;
           await this.persistActiveLoopsState();
-          this.runHaxSpam(chatJid, config);
-          await reply('👿 *HAX ATTACK BOOTED* - Running hater spam sequences targeting haters list (9s/12s/15s delay).');
+          await reply('ℹ️ Automated repeating Hax spam loops are permanently disabled.');
         } else if (action === 'stop') {
-          this.isHaxRunning = false;
-          this.haxChatJid = null;
-          if (this.haxTimer) {
-            clearTimeout(this.haxTimer);
-            this.haxTimer = null;
-          }
           await this.persistActiveLoopsState();
-          await reply('✅ Hax spam loop has been terminated.');
+          await reply('ℹ️ No repeating Hax loop is active (automated Hax loops are disabled).');
         } else {
-          await reply(`👿 *Hax Spammer Guide*:\nUsage: \`hax start\` or \`hax stop\`\nManage targets with %addhater <name> and %haters commands.`);
+          await reply('ℹ️ Automated repeating Hax spam loops are permanently disabled.');
         }
         break;
       }
@@ -1723,23 +1828,14 @@ export class WhatsAppBotInstance {
       case 'stop': {
         const target = args[1]?.toLowerCase();
         if (target === 'hax') {
-          this.isHaxRunning = false;
-          this.haxChatJid = null;
-          if (this.haxTimer) {
-            clearTimeout(this.haxTimer);
-            this.haxTimer = null;
-          }
           await this.persistActiveLoopsState();
-          await reply('✅ Hax spam loop has been terminated.');
+          await reply('ℹ️ No repeating Hax loop is active (automated Hax loops are disabled).');
         } else if (target === 'lpc' || target === 'all') {
           const cancelled = this.cancelActiveLpc();
           await this.persistActiveLoopsState();
           await reply(cancelled ? '✅ Pending LPC mention cancelled.' : 'ℹ️ No repeating LPC loop is active (LPC is one-time only).');
         } else {
-          this.isHaxRunning = false;
-          this.haxChatJid = null;
           this.cancelActiveLpc();
-          if (this.haxTimer) { clearTimeout(this.haxTimer); this.haxTimer = null; }
           await this.persistActiveLoopsState();
           await reply('🛡️ All active background operations successfully stopped.');
         }
@@ -1747,10 +1843,7 @@ export class WhatsAppBotInstance {
       }
 
       case 'stopall': {
-        this.isHaxRunning = false;
-        this.haxChatJid = null;
         this.cancelActiveLpc();
-        if (this.haxTimer) { clearTimeout(this.haxTimer); this.haxTimer = null; }
         await this.persistActiveLoopsState();
         await reply('🛡️ All active background operations successfully stopped.');
         break;
@@ -2090,9 +2183,12 @@ export class WhatsAppBotInstance {
           const secsStr = args[3];
           const secs = parseInt(secsStr, 10);
           
-          const allowedTypes = ['ment', 'hax', 'lpc', 'leak', 'htr', 'temp'];
+          if (type === 'hax') {
+            return reply('ℹ️ Automated repeating Hax spam loops are permanently disabled; Hax delay configuration is not supported.');
+          }
+          const allowedTypes = ['ment', 'lpc', 'leak', 'htr', 'temp'];
           if (!type || !allowedTypes.includes(type) || isNaN(secs) || secs <= 0) {
-            return reply(`❌ Usage: ${prefix}set del [ment|hax|lpc|leak|htr|temp] [seconds]\nExample: ${prefix}set del htr 2`);
+            return reply(`❌ Usage: ${prefix}set del [ment|lpc|leak|htr|temp] [seconds]\nExample: ${prefix}set del htr 2`);
           }
           
           const updatedDelays = {
@@ -2278,6 +2374,7 @@ export class WhatsAppBotInstance {
   }
 
   public shutdown(emitDisconnectedStatus = true) {
+    this.configEpoch++;
     this.connectGeneration++;
     this.isConnected = false;
     this.isConnecting = false;
@@ -2285,7 +2382,7 @@ export class WhatsAppBotInstance {
     this.pairingCode = null;
     this.pendingPairPhone = null;
     this.pairingRequestedForPhone = null;
-    this.pairingInFlight = null;
+    this.clearPairingInFlight();
     this.oncePairingCallback = null;
     this.pendingMessages = [];
     this.cancelActiveLpc();
@@ -2310,10 +2407,6 @@ export class WhatsAppBotInstance {
     }
     this.mentIntervals.clear();
 
-    if (this.haxTimer) {
-      clearTimeout(this.haxTimer);
-      this.haxTimer = null;
-    }
     for (const interval of this.tempIntervals.values()) {
       clearInterval(interval);
     }
@@ -2341,7 +2434,7 @@ export class WhatsAppBotInstance {
   private async persistActiveLoopsState() {
     try {
       const activeLoops = {
-        haxChats: this.isHaxRunning && this.haxChatJid ? [this.haxChatJid] : [],
+        haxChats: [],
         lpcChats: [],
         leakChats: Array.from(this.leakChats),
         mentChats: Array.from(this.mentChats),
@@ -2357,54 +2450,75 @@ export class WhatsAppBotInstance {
     }
   }
 
-  private async recoverActiveLoops() {
+  private clearOwnedInterval(
+    map: Map<string, NodeJS.Timeout>,
+    chatJid: string,
+    ownedTimer?: NodeJS.Timeout
+  ): void {
+    if (!ownedTimer) return;
+    if (map.get(chatJid) === ownedTimer) {
+      clearInterval(ownedTimer);
+      map.delete(chatJid);
+    }
+  }
+
+  private async recoverActiveLoops(generation?: number, sock?: any) {
+    const isStillCurrent = () =>
+      generation === undefined ||
+      (generation === this.connectGeneration && (sock === undefined || this.sock === sock));
+    const configGuard = generation !== undefined ? { generation, sock } : undefined;
+
+    if (!isStillCurrent()) return;
+
     try {
       const sessionRef = doc(db, 'sessions', this.sessionId);
       const snap = await getDoc(sessionRef);
+      if (!isStillCurrent()) return;
       if (!snap.exists()) return;
       const config = snap.data() as BotSession;
       const state = (config as any).activeLoops;
       if (!state) return;
 
       await this.addLog('info', 'Recovering active background loops from status database...');
+      if (!isStillCurrent()) return;
 
-      // 1. Recover Hax loop
-      if (state.haxChats && state.haxChats.length > 0) {
-        for (const chatJid of state.haxChats) {
-          if (!this.isHaxRunning) {
-            this.isHaxRunning = true;
-            this.haxChatJid = chatJid;
-            await this.addLog('info', `Resuming Hax spam loop in chat ${chatJid}...`);
-            this.runHaxSpam(chatJid, config);
-          }
-        }
+      // 1. Legacy indefinite Hax spam loops are permanently disabled (clear any persisted entry)
+      if (Array.isArray(state.haxChats) && state.haxChats.length > 0) {
+        await this.addLog('warn', 'Skipping legacy Hax loop recovery: automated repeating Hax spam loops are disabled.');
+        if (!isStillCurrent()) return;
+        await this.persistActiveLoopsState();
+        if (!isStillCurrent()) return;
       }
 
       // 2. Repeating LPC loops are permanently disabled (clear any legacy persisted entry)
       if (Array.isArray(state.lpcChats) && state.lpcChats.length > 0) {
         await this.addLog('warn', 'Skipping legacy LPC loop recovery: automatic repeating LPC tagging is disabled.');
+        if (!isStillCurrent()) return;
         await this.persistActiveLoopsState();
+        if (!isStillCurrent()) return;
       }
 
       // 3. Recover Leak loop
       if (state.leakChats && state.leakChats.length > 0) {
         for (const chatJid of state.leakChats) {
+          if (!isStillCurrent()) return;
           if (!this.leakChats.has(chatJid)) {
             this.leakChats.add(chatJid);
             await this.addLog('info', `Resuming Leak cascade loop in chat ${chatJid}...`);
+            if (!isStillCurrent()) return;
 
             const prevTimer = this.leakIntervals.get(chatJid);
             if (prevTimer) clearInterval(prevTimer);
             const intervalMs = (config.delays?.leak || 30) * 1000;
-            const timer = setInterval(async () => {
-              if (!this.isConnected || !this.leakChats.has(chatJid)) {
-                const activeTimer = this.leakIntervals.get(chatJid);
-                if (activeTimer) clearInterval(activeTimer);
-                this.leakIntervals.delete(chatJid);
+            let timer: NodeJS.Timeout | undefined;
+            timer = setInterval(async () => {
+              if (!isStillCurrent() || !this.isConnected || !this.leakChats.has(chatJid)) {
+                this.clearOwnedInterval(this.leakIntervals, chatJid, timer);
                 return;
               }
               try {
-                const latest = await this.getSessionConfig();
+                const latest = await this.getSessionConfig(false, configGuard);
+                if (!isStillCurrent() || !this.isConnected) return;
                 const imgs = latest?.leakImages || [];
                 if (imgs.length === 0) return;
                 const pick = imgs[Math.floor(Math.random() * imgs.length)];
@@ -2413,6 +2527,7 @@ export class WhatsAppBotInstance {
                   caption: `${pick.text}\n\n${getRandomWatermark()}`
                 });
               } catch (e: any) {
+                if (!isStillCurrent()) return;
                 await this.addLog('error', `Leak loop failed: ${e.message}`);
               }
             }, intervalMs);
@@ -2424,22 +2539,24 @@ export class WhatsAppBotInstance {
       // 4. Recover Ment loop
       if (state.mentChats && state.mentChats.length > 0) {
         for (const chatJid of state.mentChats) {
+          if (!isStillCurrent()) return;
           if (!this.mentChats.has(chatJid)) {
             this.mentChats.add(chatJid);
             await this.addLog('info', `Resuming Ment ping loop in chat ${chatJid}...`);
+            if (!isStillCurrent()) return;
 
             const prevTimer = this.mentIntervals.get(chatJid);
             if (prevTimer) clearInterval(prevTimer);
             const intervalMs = (config.delays?.ment || 10) * 1000;
-            const timer = setInterval(async () => {
-              if (!this.isConnected || !this.mentChats.has(chatJid)) {
-                const activeTimer = this.mentIntervals.get(chatJid);
-                if (activeTimer) clearInterval(activeTimer);
-                this.mentIntervals.delete(chatJid);
+            let timer: NodeJS.Timeout | undefined;
+            timer = setInterval(async () => {
+              if (!isStillCurrent() || !this.isConnected || !this.mentChats.has(chatJid)) {
+                this.clearOwnedInterval(this.mentIntervals, chatJid, timer);
                 return;
               }
               try {
-                const latest = await this.getSessionConfig();
+                const latest = await this.getSessionConfig(false, configGuard);
+                if (!isStillCurrent() || !this.isConnected) return;
                 const users = latest?.mentUsers || [];
                 if (users.length === 0) return;
                 const pickUser = users[Math.floor(Math.random() * users.length)];
@@ -2455,6 +2572,7 @@ export class WhatsAppBotInstance {
                   mentions: [targetJid]
                 });
               } catch (e: any) {
+                if (!isStillCurrent()) return;
                 await this.addLog('error', `Ment loop failed: ${e.message}`);
               }
             }, intervalMs);
@@ -2466,16 +2584,17 @@ export class WhatsAppBotInstance {
       // 5. Recover Temp Spammer loop
       if (state.tempChats && state.tempChats.length > 0) {
         for (const tmco of state.tempChats) {
+          if (!isStillCurrent()) return;
           const chatJid = tmco.chatJid;
           if (!this.tempIntervals.has(chatJid)) {
             await this.addLog('info', `Resuming Temp Spammer loop in chat ${chatJid}...`);
+            if (!isStillCurrent()) return;
             
             const delaySec = config.delays?.temp || 5;
-            const interval = setInterval(async () => {
-              if (!this.isConnected) {
-                const timer = this.tempIntervals.get(chatJid);
-                if (timer) clearInterval(timer);
-                this.tempIntervals.delete(chatJid);
+            let interval: NodeJS.Timeout | undefined;
+            interval = setInterval(async () => {
+              if (!isStillCurrent() || !this.isConnected) {
+                this.clearOwnedInterval(this.tempIntervals, chatJid, interval);
                 return;
               }
               try {
@@ -2485,6 +2604,7 @@ export class WhatsAppBotInstance {
                 const textToSend = `${pickText}\n\n${getRandomWatermark()}`;
                 await this.sendSafe(chatJid, { text: textToSend });
               } catch (err: any) {
+                if (!isStillCurrent()) return;
                 await this.addLog('error', `Temp Spammer error: ${err.message}`);
               }
             }, delaySec * 1000);

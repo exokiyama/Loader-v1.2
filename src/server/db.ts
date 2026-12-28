@@ -498,33 +498,81 @@ export async function getSession(sessionId: string): Promise<BotSession | null> 
   }
 }
 
-export async function saveSession(session: BotSession): Promise<void> {
+export interface SessionWriteOptions {
+  /**
+   * Optional synchronous guard checked inside the per-session write queue
+   * immediately before reading/mutating localDb or executing a Postgres write/retry.
+   * When it returns false, the stale write is skipped cleanly.
+   */
+  shouldCommit?: () => boolean;
+}
+
+const sessionWriteQueues = new Map<string, Promise<void>>();
+
+function enqueueSessionWrite<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
+  const prev = sessionWriteQueues.get(sessionId) || Promise.resolve();
+  const run = prev.catch(() => {}).then(task);
+  const tail = run.then(() => undefined, () => undefined);
+  sessionWriteQueues.set(sessionId, tail);
+  tail.finally(() => {
+    if (sessionWriteQueues.get(sessionId) === tail) {
+      sessionWriteQueues.delete(sessionId);
+    }
+  });
+  return run;
+}
+
+async function saveSessionUnlocked(session: BotSession, options?: SessionWriteOptions): Promise<boolean> {
+  const shouldCommit = options?.shouldCommit;
+  if (shouldCommit && !shouldCommit()) return false;
   if (pgPool) {
     try {
       const payloadStr = JSON.stringify(session);
+      let committed = false;
       await withRetry(
-        () => pgPool!.query(
-          `INSERT INTO bot_sessions (id, owner_id, name, status, payload, created_at)
-           VALUES ($1, $2, $3, $4, $5, $6)
-           ON CONFLICT (id) DO UPDATE SET owner_id = $2, name = $3, status = $4, payload = $5`,
-          [session.id, session.ownerId, session.name, session.status, payloadStr, session.createdAt || Date.now()]
-        ),
+        async () => {
+          if (shouldCommit && !shouldCommit()) return;
+          await pgPool!.query(
+            `INSERT INTO bot_sessions (id, owner_id, name, status, payload, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (id) DO UPDATE SET owner_id = $2, name = $3, status = $4, payload = $5`,
+            [session.id, session.ownerId, session.name, session.status, payloadStr, session.createdAt || Date.now()]
+          );
+          committed = true;
+        },
         'saveSession'
       );
+      return committed;
     } catch (err) {
       console.error('[DB] saveSession failed:', err);
+      return false;
     }
   } else {
+    if (shouldCommit && !shouldCommit()) return false;
     localDb.bot_sessions[session.id] = { ...session };
     saveLocalDb();
+    return true;
   }
 }
 
-export async function updateSessionFields(sessionId: string, fields: Partial<BotSession>): Promise<void> {
-  const current = await getSession(sessionId);
-  if (!current) return;
-  const merged = { ...current, ...fields };
-  await saveSession(merged);
+export async function saveSession(session: BotSession, options?: SessionWriteOptions): Promise<void> {
+  await enqueueSessionWrite(session.id, () => saveSessionUnlocked(session, options));
+}
+
+export async function updateSessionFields(
+  sessionId: string,
+  fields: Partial<BotSession>,
+  options?: SessionWriteOptions
+): Promise<void> {
+  await enqueueSessionWrite(sessionId, async () => {
+    const shouldCommit = options?.shouldCommit;
+    if (shouldCommit && !shouldCommit()) return;
+    const current = await getSession(sessionId);
+    if (shouldCommit && !shouldCommit()) return;
+    if (!current) return;
+    const merged = { ...current, ...fields };
+    await saveSessionUnlocked(merged, options);
+  });
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {
