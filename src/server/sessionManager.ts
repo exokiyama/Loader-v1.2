@@ -349,7 +349,7 @@ export class WhatsAppBotInstance {
   private connectGeneration = 0;
   private pendingPairPhone: string | null = null;
   private pairingRequestedForPhone: string | null = null;
-  private pairingInFlight: Promise<string | null> | null = null;
+  private pairingInFlight: { generation: number; socket: any; phone: string; promise: Promise<string | null> } | null = null;
   private isLoggedOut = false;
 
   // In-memory session config cache + epoch tracking + batched stats flush
@@ -597,12 +597,15 @@ export class WhatsAppBotInstance {
   }
 
   private async requestCustomPairingCode(phone: string, generation: number): Promise<string | null> {
-    if (generation !== this.connectGeneration || !this.sock) return null;
+    const requestSocket = this.sock;
+    if (generation !== this.connectGeneration || !requestSocket) return null;
 
     const cleanPhone = normalizePhoneNumber(phone);
     if (!cleanPhone) {
       await this.addLog('error', 'Invalid phone number provided for pairing. Use 7-15 digits with country code.');
-      this.emitStatus('Error', 'Invalid phone number for pairing.');
+      if (generation === this.connectGeneration && this.sock === requestSocket) {
+        this.emitStatus('Error', 'Invalid phone number for pairing.');
+      }
       return null;
     }
 
@@ -610,38 +613,60 @@ export class WhatsAppBotInstance {
       return this.pairingCode;
     }
 
-    // Share any in-flight request so concurrent QR events never trigger duplicate Baileys calls
-    if (this.pairingInFlight && this.pairingRequestedForPhone === cleanPhone) {
-      return this.pairingInFlight;
+    const inFlight = this.pairingInFlight;
+    if (
+      inFlight &&
+      inFlight.generation === generation &&
+      inFlight.socket === requestSocket &&
+      inFlight.phone === cleanPhone
+    ) {
+      return inFlight.promise;
     }
 
     this.pairingRequestedForPhone = cleanPhone;
-    const reqPromise = (async (): Promise<string | null> => {
-      await this.addLog('sys', `Requesting custom pairing code (${CUSTOM_PAIRING_CODE}) for +${cleanPhone}...`);
+    const requestEntry = {
+      generation,
+      socket: requestSocket,
+      phone: cleanPhone,
+      promise: Promise.resolve(null) as Promise<string | null>
+    };
+
+    requestEntry.promise = (async (): Promise<string | null> => {
+      const isCurrentRequest = () =>
+        generation === this.connectGeneration && this.sock === requestSocket;
+
       try {
-        const code = await this.sock.requestPairingCode(cleanPhone, CUSTOM_PAIRING_CODE);
-        if (generation !== this.connectGeneration) return null;
+        await this.addLog('sys', `Requesting custom pairing code (${CUSTOM_PAIRING_CODE}) for +${cleanPhone}...`);
+        // Logging is asynchronous: the connection may have been replaced while it was pending.
+        if (!isCurrentRequest()) return null;
+
+        const code = await requestSocket.requestPairingCode(cleanPhone, CUSTOM_PAIRING_CODE);
+        if (!isCurrentRequest()) return null;
+
         this.pairingCode = code || CUSTOM_PAIRING_CODE;
         this.emitPairingCode(this.pairingCode);
         await this.addLog('success', `Pairing code ready: ${this.pairingCode}. Enter it in WhatsApp > Linked Devices (waiting for phone confirmation).`);
-        return this.pairingCode;
+        return isCurrentRequest() ? this.pairingCode : null;
       } catch (err: any) {
-        if (generation === this.connectGeneration) {
-          this.pairingRequestedForPhone = null;
+        if (isCurrentRequest()) {
+          if (this.pairingRequestedForPhone === cleanPhone) {
+            this.pairingRequestedForPhone = null;
+          }
           const friendly = this.formatPairingError(err);
           await this.addLog('error', friendly);
-          this.emitStatus('Error', friendly);
+          if (isCurrentRequest()) this.emitStatus('Error', friendly);
         }
         return null;
       } finally {
-        if (this.pairingInFlight === reqPromise) {
+        // An older generation must never clear a newer generation's request slot.
+        if (this.pairingInFlight === requestEntry) {
           this.pairingInFlight = null;
         }
       }
     })();
 
-    this.pairingInFlight = reqPromise;
-    return reqPromise;
+    this.pairingInFlight = requestEntry;
+    return requestEntry.promise;
   }
 
   private async registerConnectedOwner(
@@ -1753,12 +1778,7 @@ export class WhatsAppBotInstance {
       case 'hax': {
         const action = args[1]?.toLowerCase();
         if (action === 'start') {
-          if (this.isHaxRunning) return reply('⚠️ [Hax Alert] Spammer loop already booted and running!');
-          this.isHaxRunning = true;
-          this.haxChatJid = chatJid;
-          await this.persistActiveLoopsState();
-          this.runHaxSpam(chatJid, config);
-          await reply('👿 *HAX ATTACK BOOTED* - Running hater spam sequences targeting haters list (9s/12s/15s delay).');
+          await reply('🚫 *Hax spam is disabled* for safety. This background spam loop is no longer available.');
         } else if (action === 'stop') {
           this.isHaxRunning = false;
           this.haxChatJid = null;
@@ -1767,9 +1787,9 @@ export class WhatsAppBotInstance {
             this.haxTimer = null;
           }
           await this.persistActiveLoopsState();
-          await reply('✅ Hax spam loop has been terminated.');
+          await reply('✅ Legacy Hax loop state cleared.');
         } else {
-          await reply(`👿 *Hax Spammer Guide*:\nUsage: \`hax start\` or \`hax stop\`\nManage targets with %addhater <name> and %haters commands.`);
+          await reply(`🚫 *Hax is disabled.* Usage: ` + '`hax stop`' + ` to clear any legacy loop state.`);
         }
         break;
       }
@@ -2422,16 +2442,16 @@ export class WhatsAppBotInstance {
 
       await this.addLog('info', 'Recovering active background loops from status database...');
 
-      // 1. Recover Hax loop
-      if (state.haxChats && state.haxChats.length > 0) {
-        for (const chatJid of state.haxChats) {
-          if (!this.isHaxRunning) {
-            this.isHaxRunning = true;
-            this.haxChatJid = chatJid;
-            await this.addLog('info', `Resuming Hax spam loop in chat ${chatJid}...`);
-            this.runHaxSpam(chatJid, config);
-          }
+      // 1. Hax spam is disabled. Clear legacy persisted state without resuming it.
+      if (Array.isArray(state.haxChats) && state.haxChats.length > 0) {
+        this.isHaxRunning = false;
+        this.haxChatJid = null;
+        if (this.haxTimer) {
+          clearTimeout(this.haxTimer);
+          this.haxTimer = null;
         }
+        await this.addLog('warn', 'Skipping legacy Hax recovery: the Hax spam loop is disabled.');
+        await this.persistActiveLoopsState();
       }
 
       // 2. Repeating LPC loops are permanently disabled (clear any legacy persisted entry)
