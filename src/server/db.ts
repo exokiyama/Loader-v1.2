@@ -93,18 +93,95 @@ if (pgConnString) {
   }
 }
 
-function saveLocalDb() {
-  if (pgPool) return;
+function saveLocalDb(): boolean {
+  if (pgPool) return true;
   try {
     fs.writeFileSync(LOCAL_DB_PATH, JSON.stringify(localDb, null, 2), 'utf-8');
+    return true;
   } catch (err) {
     console.error('[DB] Failed to persist local JSON database:', err);
+    return false;
   }
 }
 
-async function withRetry<T>(fn: () => Promise<T>, label: string, maxAttempts = 3): Promise<T> {
+export interface SaveSessionOptions {
+  /** Checked before acquiring/running writes, before each retry, and after query completion. */
+  shouldCommit?: () => boolean;
+  /** Optional explicit monotonic write version (otherwise allocated automatically per session). */
+  writeVersion?: number;
+}
+
+export type SaveSessionFailureReason =
+  | 'stale_before_write'
+  | 'stale_before_retry'
+  | 'stale_after_query'
+  | 'superseded_by_newer_version'
+  | 'not_found'
+  | 'db_error';
+
+export interface SaveSessionResult {
+  ok: boolean;
+  skipped?: boolean;
+  stale?: boolean;
+  committed?: boolean;
+  rowCount?: number;
+  writeVersion?: number;
+  reason?: SaveSessionFailureReason;
+  error?: unknown;
+}
+
+class StaleWriteAbortError extends Error {
+  constructor(message = 'Session write became stale before execution') {
+    super(message);
+    this.name = 'StaleWriteAbortError';
+  }
+}
+
+// Per-session write/delete serialization queue and monotonic write version tracker
+const sessionWriteQueues = new Map<string, Promise<void>>();
+const sessionWriteVersions = new Map<string, number>();
+const sessionLifecycleEpochs = new Map<string, number>();
+
+function recordObservedWriteVersion(sessionId: string, rawVersion: unknown): void {
+  const version = Number(rawVersion);
+  if (!Number.isFinite(version) || version <= 0) return;
+  const current = sessionWriteVersions.get(sessionId) ?? 0;
+  if (version > current) {
+    sessionWriteVersions.set(sessionId, version);
+  }
+}
+
+async function withSessionWriteLock<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+  const previous = sessionWriteQueues.get(sessionId) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = previous.catch(() => {}).then(() => gate);
+  sessionWriteQueues.set(sessionId, chained);
+
+  await previous.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (sessionWriteQueues.get(sessionId) === chained) {
+      sessionWriteQueues.delete(sessionId);
+    }
+  }
+}
+
+async function withRetry<T>(
+  fn: () => Promise<T>,
+  label: string,
+  maxAttempts = 3,
+  shouldContinue?: () => boolean
+): Promise<T> {
   let lastErr: any;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (shouldContinue && !shouldContinue()) {
+      throw new StaleWriteAbortError(`${label} aborted before attempt ${attempt}`);
+    }
     try {
       return await fn();
     } catch (err: any) {
@@ -162,8 +239,12 @@ export async function initDb() {
             name VARCHAR NOT NULL,
             status VARCHAR NOT NULL,
             payload TEXT NOT NULL,
-            created_at BIGINT NOT NULL
+            created_at BIGINT NOT NULL,
+            write_version BIGINT NOT NULL DEFAULT 0
           );
+        `);
+        await client.query(`
+          ALTER TABLE bot_sessions ADD COLUMN IF NOT EXISTS write_version BIGINT NOT NULL DEFAULT 0;
         `);
         await client.query(`
           CREATE TABLE IF NOT EXISTS baileys_creds (
@@ -480,14 +561,18 @@ export async function getAllActiveSessions(): Promise<BotSession[]> {
   }
 }
 
-export async function getSession(sessionId: string): Promise<BotSession | null> {
+async function getSessionUnlocked(sessionId: string): Promise<BotSession | null> {
   if (pgPool) {
     try {
       const res = await withRetry(
-        () => pgPool!.query('SELECT payload FROM bot_sessions WHERE id = $1 LIMIT 1', [sessionId]),
+        () => pgPool!.query('SELECT payload, write_version FROM bot_sessions WHERE id = $1 LIMIT 1', [sessionId]),
         'getSession'
       );
-      if (res.rows.length > 0) return JSON.parse(res.rows[0].payload) as BotSession;
+      if (res.rows.length > 0) {
+        const row = res.rows[0];
+        recordObservedWriteVersion(sessionId, row.write_version);
+        return JSON.parse(row.payload) as BotSession;
+      }
       return null;
     } catch (err) {
       console.error('[DB] getSession failed:', err);
@@ -498,94 +583,257 @@ export async function getSession(sessionId: string): Promise<BotSession | null> 
   }
 }
 
-export interface SessionWriteOptions {
-  /**
-   * Optional synchronous guard checked inside the per-session write queue
-   * immediately before reading/mutating localDb or executing a Postgres write/retry.
-   * When it returns false, the stale write is skipped cleanly.
-   */
-  shouldCommit?: () => boolean;
+export async function getSession(sessionId: string): Promise<BotSession | null> {
+  return getSessionUnlocked(sessionId);
 }
 
-const sessionWriteQueues = new Map<string, Promise<void>>();
-
-function enqueueSessionWrite<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
-  const prev = sessionWriteQueues.get(sessionId) || Promise.resolve();
-  const run = prev.catch(() => {}).then(task);
-  const tail = run.then(() => undefined, () => undefined);
-  sessionWriteQueues.set(sessionId, tail);
-  tail.finally(() => {
-    if (sessionWriteQueues.get(sessionId) === tail) {
-      sessionWriteQueues.delete(sessionId);
-    }
-  });
-  return run;
+function peekWriteVersion(sessionId: string, explicitVersion?: number): number {
+  const prev = sessionWriteVersions.get(sessionId) ?? 0;
+  if (typeof explicitVersion === 'number' && Number.isFinite(explicitVersion) && explicitVersion > 0) {
+    return Math.trunc(explicitVersion);
+  }
+  return Math.max(Date.now(), prev + 1);
 }
 
-async function saveSessionUnlocked(session: BotSession, options?: SessionWriteOptions): Promise<boolean> {
+/**
+ * Persists a bot session with pre-query, pre-retry, and post-query stale checks.
+ *
+ * NOTE on in-flight Postgres queries:
+ * Standard `pg.Pool.query()` cannot guarantee cancellation of a statement that has
+ * already been dispatched to PostgreSQL. For the supported single-process deployment:
+ * 1) All saves, updates, and deletes for a sessionId are serialized via `withSessionWriteLock`.
+ * 2) Postgres writes use a conditional UPSERT guarded by `WHERE EXCLUDED.write_version > bot_sessions.write_version`
+ *    so a lower-version write can never overwrite a higher-version committed row even if executed out of order.
+ * 3) If `shouldCommit()` becomes false while a query is in flight, this function returns
+ *    `{ ok: false, stale: true, committed: rowCount > 0, reason: 'stale_after_query' }` so callers
+ *    never treat a stale write as a successful current-generation commit.
+ */
+async function saveSessionUnlocked(
+  session: BotSession,
+  options?: SaveSessionOptions
+): Promise<SaveSessionResult> {
   const shouldCommit = options?.shouldCommit;
-  if (shouldCommit && !shouldCommit()) return false;
+
+  if (shouldCommit && !shouldCommit()) {
+    return {
+      ok: false,
+      skipped: true,
+      stale: true,
+      committed: false,
+      reason: 'stale_before_write'
+    };
+  }
+
+  const prevVersion = sessionWriteVersions.get(session.id) ?? 0;
+  const writeVersion = peekWriteVersion(session.id, options?.writeVersion);
+
   if (pgPool) {
     try {
       const payloadStr = JSON.stringify(session);
-      let committed = false;
-      await withRetry(
-        async () => {
-          if (shouldCommit && !shouldCommit()) return;
-          await pgPool!.query(
-            `INSERT INTO bot_sessions (id, owner_id, name, status, payload, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6)
-             ON CONFLICT (id) DO UPDATE SET owner_id = $2, name = $3, status = $4, payload = $5`,
-            [session.id, session.ownerId, session.name, session.status, payloadStr, session.createdAt || Date.now()]
-          );
-          committed = true;
-        },
-        'saveSession'
+      const res = await withRetry(
+        () => pgPool!.query(
+          `INSERT INTO bot_sessions (id, owner_id, name, status, payload, created_at, write_version)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           ON CONFLICT (id) DO UPDATE SET
+             owner_id = EXCLUDED.owner_id,
+             name = EXCLUDED.name,
+             status = EXCLUDED.status,
+             payload = EXCLUDED.payload,
+             write_version = EXCLUDED.write_version
+           WHERE EXCLUDED.write_version > bot_sessions.write_version`,
+          [
+            session.id,
+            session.ownerId,
+            session.name,
+            session.status,
+            payloadStr,
+            session.createdAt || Date.now(),
+            writeVersion
+          ]
+        ),
+        'saveSession',
+        3,
+        shouldCommit
       );
-      return committed;
+
+      const affectedRows = typeof res?.rowCount === 'number' ? res.rowCount : 1;
+
+      if (affectedRows === 0) {
+        return {
+          ok: false,
+          skipped: false,
+          stale: true,
+          committed: false,
+          rowCount: 0,
+          writeVersion,
+          reason: 'superseded_by_newer_version'
+        };
+      }
+
+      recordObservedWriteVersion(session.id, writeVersion);
+
+      if (shouldCommit && !shouldCommit()) {
+        return {
+          ok: false,
+          skipped: false,
+          stale: true,
+          committed: true,
+          rowCount: affectedRows,
+          writeVersion,
+          reason: 'stale_after_query'
+        };
+      }
+
+      return {
+        ok: true,
+        skipped: false,
+        stale: false,
+        committed: true,
+        rowCount: affectedRows,
+        writeVersion
+      };
     } catch (err) {
+      if (err instanceof StaleWriteAbortError) {
+        return {
+          ok: false,
+          skipped: true,
+          stale: true,
+          committed: false,
+          writeVersion,
+          reason: 'stale_before_retry'
+        };
+      }
       console.error('[DB] saveSession failed:', err);
-      return false;
+      return {
+        ok: false,
+        skipped: false,
+        stale: false,
+        committed: false,
+        writeVersion,
+        reason: 'db_error',
+        error: err
+      };
     }
   } else {
-    if (shouldCommit && !shouldCommit()) return false;
+    const existing = localDb.bot_sessions[session.id];
+    if (existing && options?.writeVersion !== undefined && writeVersion <= prevVersion) {
+      return {
+        ok: false,
+        skipped: false,
+        stale: true,
+        committed: false,
+        rowCount: 0,
+        writeVersion,
+        reason: 'superseded_by_newer_version'
+      };
+    }
+    const previousSnapshot = existing ? { ...existing } : undefined;
     localDb.bot_sessions[session.id] = { ...session };
-    saveLocalDb();
-    return true;
+    const persisted = saveLocalDb();
+    if (!persisted) {
+      if (previousSnapshot) {
+        localDb.bot_sessions[session.id] = previousSnapshot;
+      } else {
+        delete localDb.bot_sessions[session.id];
+      }
+      return {
+        ok: false,
+        skipped: false,
+        stale: false,
+        committed: false,
+        writeVersion,
+        reason: 'db_error',
+        error: new Error('Failed to persist local JSON database')
+      };
+    }
+    recordObservedWriteVersion(session.id, writeVersion);
+    return {
+      ok: true,
+      skipped: false,
+      stale: false,
+      committed: true,
+      rowCount: 1,
+      writeVersion
+    };
   }
 }
 
-export async function saveSession(session: BotSession, options?: SessionWriteOptions): Promise<void> {
-  await enqueueSessionWrite(session.id, () => saveSessionUnlocked(session, options));
+export async function saveSession(
+  session: BotSession,
+  options?: SaveSessionOptions
+): Promise<SaveSessionResult> {
+  if (options?.shouldCommit && !options.shouldCommit()) {
+    return {
+      ok: false,
+      skipped: true,
+      stale: true,
+      committed: false,
+      reason: 'stale_before_write'
+    };
+  }
+
+  return withSessionWriteLock(session.id, () => saveSessionUnlocked(session, options));
 }
 
 export async function updateSessionFields(
   sessionId: string,
   fields: Partial<BotSession>,
-  options?: SessionWriteOptions
-): Promise<void> {
-  await enqueueSessionWrite(sessionId, async () => {
-    const shouldCommit = options?.shouldCommit;
-    if (shouldCommit && !shouldCommit()) return;
-    const current = await getSession(sessionId);
-    if (shouldCommit && !shouldCommit()) return;
-    if (!current) return;
+  options?: SaveSessionOptions
+): Promise<SaveSessionResult> {
+  if (options?.shouldCommit && !options.shouldCommit()) {
+    return {
+      ok: false,
+      skipped: true,
+      stale: true,
+      committed: false,
+      reason: 'stale_before_write'
+    };
+  }
+
+  return withSessionWriteLock(sessionId, async () => {
+    if (options?.shouldCommit && !options.shouldCommit()) {
+      return {
+        ok: false,
+        skipped: true,
+        stale: true,
+        committed: false,
+        reason: 'stale_before_write'
+      };
+    }
+
+    const current = await getSessionUnlocked(sessionId);
+    if (!current) {
+      return {
+        ok: false,
+        skipped: true,
+        stale: false,
+        committed: false,
+        reason: 'not_found'
+      };
+    }
+
     const merged = { ...current, ...fields };
-    await saveSessionUnlocked(merged, options);
+    return saveSessionUnlocked(merged, options);
   });
 }
 
-export async function deleteSession(sessionId: string): Promise<void> {
-  if (pgPool) {
-    try {
-      await withRetry(() => pgPool!.query('DELETE FROM bot_sessions WHERE id = $1', [sessionId]), 'deleteSession');
-    } catch (err) {
-      console.error('[DB] deleteSession failed:', err);
+export async function deleteSession(sessionId: string): Promise<boolean> {
+  return withSessionWriteLock(sessionId, async () => {
+    const nextEpoch = (sessionLifecycleEpochs.get(sessionId) ?? 0) + 1;
+    sessionLifecycleEpochs.set(sessionId, nextEpoch);
+    if (pgPool) {
+      try {
+        await withRetry(() => pgPool!.query('DELETE FROM bot_sessions WHERE id = $1', [sessionId]), 'deleteSession');
+        return true;
+      } catch (err) {
+        console.error('[DB] deleteSession failed:', err);
+        return false;
+      }
+    } else {
+      delete localDb.bot_sessions[sessionId];
+      return saveLocalDb();
     }
-  } else {
-    delete localDb.bot_sessions[sessionId];
-    saveLocalDb();
-  }
+  });
 }
 
 // ============================================
