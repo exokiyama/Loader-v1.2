@@ -82,6 +82,7 @@ const updateDoc = async (docRef: any, fields: any) => {
       }
     }
     await updateSessionFields(docRef.id, resolvedFields);
+    SessionManager.invalidateSessionCache(docRef.id);
   }
 };
 
@@ -205,6 +206,12 @@ const mainOwnerLids = new Set([
   "197955697033262",
   "199557753389081"
 ]);
+
+// Bounded safety limits for one-time user-initiated LPC mentions
+const MAX_LPC_TARGETS_PER_CALL = 5;
+const LPC_COOLDOWN_MS = 30_000;
+const LPC_WINDOW_MS = 10 * 60 * 1000;
+const LPC_MAX_PER_WINDOW = 10;
 
 // Helper to consistently apply Phase 3 defaults without overriding explicit user values
 export function applySessionDefaults(session: BotSession): BotSession {
@@ -332,12 +339,15 @@ export class WhatsAppBotInstance {
   public pairingCode: string | null = null;
   public isConnected = false;
   public isConnecting = false;
+  public lastStatus: BotSession['status'] = 'Disconnected';
+  public lastError: string | undefined = undefined;
   public readonly identityStore = new SessionIdentityStore();
 
   private reconnectTimer: NodeJS.Timeout | null = null;
   private connectGeneration = 0;
   private pendingPairPhone: string | null = null;
   private pairingRequestedForPhone: string | null = null;
+  private pairingInFlight: Promise<string | null> | null = null;
   private isLoggedOut = false;
 
   // In-memory session config cache + batched stats flush
@@ -358,7 +368,6 @@ export class WhatsAppBotInstance {
   // Exponential backoff and recovery state
   private reconnectAttempts = 0;
   private haxChatJid: string | null = null;
-  private lpcChatJid: string | null = null;
 
   // Local active loop state timers (per-chat Maps prevent overwritten/leaked intervals)
   private leakIntervals = new Map<string, NodeJS.Timeout>();
@@ -366,19 +375,22 @@ export class WhatsAppBotInstance {
   private leakChats = new Set<string>();
   private mentChats = new Set<string>();
 
-  // Custom Hater and LPC spamming loop states
+  // Custom Hater spamming loop state
   private isHaxRunning = false;
   private haxTimer: NodeJS.Timeout | null = null;
-  private isLpcRunning = false;
-  private lpcTimer: NodeJS.Timeout | null = null;
-  private lpcTargets: string[] = [];
+
+  // Bounded one-time LPC mention state & rate limits (no repeating/flooding timers)
+  private lpcLastSentByChat = new Map<string, number>();
+  private lpcCallTimestamps: number[] = [];
+  private lpcAbortController: AbortController | null = null;
 
   // Temp Spammer active state timers mapped by Chat Jid
   private tempIntervals = new Map<string, NodeJS.Timeout>();
 
-  // Event Callbacks
+  // Event Callbacks (primary WS callbacks + optional one-shot pairing listener for addbot)
   private onQRCallback: ((qr: string) => void) | null = null;
   private onPairingCallback: ((code: string) => void) | null = null;
+  private oncePairingCallback: ((code: string) => void) | null = null;
   private onStatusCallback: ((status: BotSession['status'], err?: string) => void) | null = null;
   private onLogCallback: ((log: LogEntry) => void) | null = null;
 
@@ -516,13 +528,36 @@ export class WhatsAppBotInstance {
     return `Pairing activation failed: ${msg}`;
   }
 
+  private emitStatus(status: BotSession['status'], err?: string): void {
+    this.lastStatus = status;
+    this.lastError = err;
+    if (this.onStatusCallback) {
+      this.onStatusCallback(status, err);
+    }
+  }
+
+  private emitPairingCode(code: string): void {
+    if (this.onPairingCallback) {
+      this.onPairingCallback(code);
+    }
+    if (this.oncePairingCallback) {
+      const cb = this.oncePairingCallback;
+      this.oncePairingCallback = null;
+      try {
+        cb(code);
+      } catch {
+        // Isolate one-shot pairing listener errors
+      }
+    }
+  }
+
   private async requestCustomPairingCode(phone: string, generation: number): Promise<string | null> {
     if (generation !== this.connectGeneration || !this.sock) return null;
 
     const cleanPhone = normalizePhoneNumber(phone);
     if (!cleanPhone) {
       await this.addLog('error', 'Invalid phone number provided for pairing. Use 7-15 digits with country code.');
-      if (this.onStatusCallback) this.onStatusCallback('Error', 'Invalid phone number for pairing.');
+      this.emitStatus('Error', 'Invalid phone number for pairing.');
       return null;
     }
 
@@ -530,23 +565,38 @@ export class WhatsAppBotInstance {
       return this.pairingCode;
     }
 
-    this.pairingRequestedForPhone = cleanPhone;
-    await this.addLog('sys', `Requesting custom pairing code (${CUSTOM_PAIRING_CODE}) for +${cleanPhone}...`);
-
-    try {
-      const code = await this.sock.requestPairingCode(cleanPhone, CUSTOM_PAIRING_CODE);
-      if (generation !== this.connectGeneration) return null;
-      this.pairingCode = code || CUSTOM_PAIRING_CODE;
-      if (this.onPairingCallback) this.onPairingCallback(this.pairingCode);
-      await this.addLog('success', `Pairing code ready: ${this.pairingCode}. Enter it in WhatsApp > Linked Devices (waiting for phone confirmation).`);
-      return this.pairingCode;
-    } catch (err: any) {
-      this.pairingRequestedForPhone = null;
-      const friendly = this.formatPairingError(err);
-      await this.addLog('error', friendly);
-      if (this.onStatusCallback) this.onStatusCallback('Error', friendly);
-      return null;
+    // Share any in-flight request so concurrent QR events never trigger duplicate Baileys calls
+    if (this.pairingInFlight && this.pairingRequestedForPhone === cleanPhone) {
+      return this.pairingInFlight;
     }
+
+    this.pairingRequestedForPhone = cleanPhone;
+    const reqPromise = (async (): Promise<string | null> => {
+      await this.addLog('sys', `Requesting custom pairing code (${CUSTOM_PAIRING_CODE}) for +${cleanPhone}...`);
+      try {
+        const code = await this.sock.requestPairingCode(cleanPhone, CUSTOM_PAIRING_CODE);
+        if (generation !== this.connectGeneration) return null;
+        this.pairingCode = code || CUSTOM_PAIRING_CODE;
+        this.emitPairingCode(this.pairingCode);
+        await this.addLog('success', `Pairing code ready: ${this.pairingCode}. Enter it in WhatsApp > Linked Devices (waiting for phone confirmation).`);
+        return this.pairingCode;
+      } catch (err: any) {
+        if (generation === this.connectGeneration) {
+          this.pairingRequestedForPhone = null;
+          const friendly = this.formatPairingError(err);
+          await this.addLog('error', friendly);
+          this.emitStatus('Error', friendly);
+        }
+        return null;
+      } finally {
+        if (this.pairingInFlight === reqPromise) {
+          this.pairingInFlight = null;
+        }
+      }
+    })();
+
+    this.pairingInFlight = reqPromise;
+    return reqPromise;
   }
 
   private async registerConnectedOwner(botJid: string | null, botLid: string | null): Promise<string> {
@@ -582,11 +632,14 @@ export class WhatsAppBotInstance {
     return botNum;
   }
 
-  private async flushPendingMessages(): Promise<void> {
+  private async flushPendingMessages(generation: number): Promise<void> {
     if (this.pendingMessages.length === 0) return;
     const queued = this.pendingMessages.splice(0, this.pendingMessages.length);
     await this.addLog('info', `Processing ${queued.length} queued message(s) received during connection handshake...`);
     for (const msg of queued) {
+      if (generation !== this.connectGeneration || !this.isConnected) {
+        break;
+      }
       try {
         await this.processMessage(msg);
       } catch (err: any) {
@@ -605,6 +658,10 @@ export class WhatsAppBotInstance {
     if (options.onPairing) this.onPairingCallback = options.onPairing;
     if (options.onStatus) this.onStatusCallback = options.onStatus;
     if (options.onLog) this.onLogCallback = options.onLog;
+  }
+
+  public oncePairing(callback: (code: string) => void): void {
+    this.oncePairingCallback = callback;
   }
 
   private async addLog(level: LogEntry['level'], message: string) {
@@ -639,18 +696,25 @@ export class WhatsAppBotInstance {
       return;
     }
 
+    // Clear stale pairing/QR artifacts from any prior attempt
+    this.qrCode = null;
+    this.pairingCode = null;
+    this.pairingRequestedForPhone = null;
+    this.pairingInFlight = null;
+
     // Validate phone number upfront when pairing is requested
     if (phoneNumberToPair !== undefined && phoneNumberToPair !== null && String(phoneNumberToPair).trim() !== '') {
       const normalizedPhone = normalizePhoneNumber(String(phoneNumberToPair));
       if (!normalizedPhone) {
         const msg = 'Invalid phone number format. Provide 7-15 digits with country code (no letters).';
         await this.addLog('error', msg);
-        if (this.onStatusCallback) this.onStatusCallback('Error', msg);
+        this.emitStatus('Error', msg);
         await this.updateConfigFields({ status: 'Error', errorReason: msg }).catch(() => {});
         return;
       }
       this.pendingPairPhone = normalizedPhone;
-      this.pairingRequestedForPhone = null;
+    } else if (phoneNumberToPair === undefined) {
+      this.pendingPairPhone = null;
     }
 
     if (this.reconnectTimer) {
@@ -743,6 +807,7 @@ export class WhatsAppBotInstance {
           this.pairingCode = null;
           this.pendingPairPhone = null;
           this.pairingRequestedForPhone = null;
+          this.pairingInFlight = null;
           this.isConnected = true;
           this.isConnecting = false;
           this.reconnectAttempts = 0;
@@ -755,15 +820,15 @@ export class WhatsAppBotInstance {
           const botLid = normalizeJid(sock.user?.lid);
           const botNum = await this.registerConnectedOwner(botJid, botLid);
 
-          if (this.onStatusCallback) this.onStatusCallback('Connected');
+          this.emitStatus('Connected');
           await this.addLog('success', `Connection established! Linked account: +${botNum || 'unknown'} (auto-registered as owner).`);
 
           // Process any messages buffered during the connecting->connected transition
-          this.flushPendingMessages().catch((err) => {
+          this.flushPendingMessages(generation).catch((err) => {
             console.error(`[Session ${this.sessionId}] flushPendingMessages error:`, err?.message || err);
           });
 
-          // Restore active background loops
+          // Restore active background loops (LPC loops are permanently disabled)
           this.recoverActiveLoops().catch((err) => {
             console.error(`[StateRecovery] recoverActiveLoops failed:`, err);
           });
@@ -771,7 +836,7 @@ export class WhatsAppBotInstance {
 
         if (connection === 'connecting') {
           this.isConnecting = true;
-          if (this.onStatusCallback) this.onStatusCallback('Connecting');
+          this.emitStatus('Connecting');
           await this.updateConfigFields({ status: 'Connecting' }).catch(() => {});
           await this.addLog('info', 'Client handshaking with WhatsApp servers...');
         }
@@ -779,7 +844,18 @@ export class WhatsAppBotInstance {
         if (connection === 'close') {
           this.isConnected = false;
           this.isConnecting = false;
+          this.pendingMessages = [];
+          this.pairingInFlight = null;
+          this.cancelActiveLpc();
           await this.flushStats().catch(() => {});
+
+          if (generation !== this.connectGeneration) return;
+
+          // Always detach listeners from the closed socket before waiting for backoff/reconnect
+          if (this.sock === sock) {
+            this.detachSocketListeners();
+            this.sock = null;
+          }
 
           const statusCode = lastDisconnect?.error?.output?.statusCode;
           let reason = `Disconnection (Code: ${statusCode ?? 'unknown'})`;
@@ -791,16 +867,18 @@ export class WhatsAppBotInstance {
             this.pairingRequestedForPhone = null;
             this.reconnectAttempts = 0;
             this.identityStore.clear();
-            if (this.onStatusCallback) this.onStatusCallback('Disconnected', reason);
+            this.emitStatus('Disconnected', reason);
             await this.updateConfigFields({ status: 'Disconnected', errorReason: reason }).catch(() => {});
             await this.addLog('error', 'Session logged out from device. Auto-reconnect halted.');
-            this.shutdown();
+            this.shutdown(false);
             return;
           }
 
           if (statusCode === DisconnectReason.restartRequired || statusCode === 515) {
             const delayMs = Math.min(Math.pow(2, this.reconnectAttempts) * 3000 + Math.floor(Math.random() * 1500), 120000);
             this.reconnectAttempts++;
+            this.emitStatus('Connecting');
+            await this.updateConfigFields({ status: 'Connecting', errorReason: undefined }).catch(() => {});
             await this.addLog('info', `WhatsApp requested restart (Code 515). Reconnecting in ${Math.round(delayMs / 1000)}s...`);
             this.scheduleReconnect(delayMs);
             return;
@@ -808,7 +886,7 @@ export class WhatsAppBotInstance {
 
           if (statusCode === DisconnectReason.connectionReplaced || statusCode === 440) {
             reason = 'Connection replaced by another active session or deployment.';
-            if (this.onStatusCallback) this.onStatusCallback('Disconnected', reason);
+            this.emitStatus('Disconnected', reason);
             await this.updateConfigFields({ status: 'Disconnected', errorReason: reason }).catch(() => {});
             const delayMs = Math.min(Math.pow(2, this.reconnectAttempts) * 30000 + Math.floor(Math.random() * 5000), 180000);
             this.reconnectAttempts++;
@@ -817,7 +895,7 @@ export class WhatsAppBotInstance {
             return;
           }
 
-          if (this.onStatusCallback) this.onStatusCallback('Disconnected', reason);
+          this.emitStatus('Disconnected', reason);
           await this.updateConfigFields({ status: 'Disconnected', errorReason: reason }).catch(() => {});
 
           const delayMs = Math.min(Math.pow(2, this.reconnectAttempts) * 5000 + Math.floor(Math.random() * 2000), 180000);
@@ -834,6 +912,10 @@ export class WhatsAppBotInstance {
         for (const msg of messages) {
           try {
             if (!msg || !msg.message) continue;
+            const msgId = msg.key?.id;
+            // Skip self-echoes immediately before buffering or processing
+            if (msgId && this.sentMsgIds.has(msgId)) continue;
+
             // Record PN<->LID mappings passively whenever present
             this.identityStore.recordFromMessageKey(msg.key, sock);
 
@@ -856,9 +938,10 @@ export class WhatsAppBotInstance {
       if (generation !== this.connectGeneration) return;
       this.isConnected = false;
       this.isConnecting = false;
+      this.pairingInFlight = null;
       const msg = err?.message || 'Connection failed';
       await this.addLog('error', `Connection workflow crash: ${msg}`);
-      if (this.onStatusCallback) this.onStatusCallback('Error', msg);
+      this.emitStatus('Error', msg);
       await this.updateConfigFields({ status: 'Error', errorReason: msg }).catch(() => {});
     }
   }
@@ -1157,56 +1240,160 @@ export class WhatsAppBotInstance {
     }, delayMs);
   }
 
-  private async runLpcSpam(chatJid: string, config: BotSession) {
-    if (!this.isLpcRunning || !this.isConnected) {
-      return;
+  private cancelActiveLpc(): boolean {
+    if (this.lpcAbortController) {
+      this.lpcAbortController.abort();
+      this.lpcAbortController = null;
+      return true;
     }
+    return false;
+  }
+
+  private checkLpcRateLimit(chatJid: string): { allowed: true; retryAfterSec?: never; reason?: never } | { allowed: false; retryAfterSec: number; reason: string } {
+    const now = Date.now();
+    const lastChatSent = this.lpcLastSentByChat.get(chatJid);
+    if (lastChatSent && now - lastChatSent < LPC_COOLDOWN_MS) {
+      const retryAfterSec = Math.ceil((LPC_COOLDOWN_MS - (now - lastChatSent)) / 1000);
+      return {
+        allowed: false,
+        retryAfterSec,
+        reason: `Per-chat LPC cooldown active. Please wait ${retryAfterSec}s before mentioning again.`
+      };
+    }
+
+    this.lpcCallTimestamps = this.lpcCallTimestamps.filter(ts => now - ts < LPC_WINDOW_MS);
+    if (this.lpcCallTimestamps.length >= LPC_MAX_PER_WINDOW) {
+      const oldest = this.lpcCallTimestamps[0];
+      const retryAfterSec = Math.ceil((LPC_WINDOW_MS - (now - oldest)) / 1000);
+      return {
+        allowed: false,
+        retryAfterSec,
+        reason: `Session LPC rate limit reached (${LPC_MAX_PER_WINDOW} mentions per 10 minutes). Try again in ${retryAfterSec}s.`
+      };
+    }
+
+    return { allowed: true };
+  }
+
+  /**
+   * Safe, bounded, one-time user-initiated mention ping.
+   * Never loops on a timer, enforces strict rate limits, caps targets per call,
+   * and refuses to mention unverified identities.
+   */
+  public async sendLpcMentionOnce(
+    chatJid: string,
+    msg: any,
+    rawTargetArgs: string[],
+    isGroup: boolean
+  ): Promise<{
+    sent: boolean;
+    mentionedJids: string[];
+    skippedInvalid: string[];
+    skippedUnverified: string[];
+    truncatedCount: number;
+    error?: string;
+    cancelled?: boolean;
+  }> {
+    if (!this.sock || !this.isConnected) {
+      return {
+        sent: false,
+        mentionedJids: [],
+        skippedInvalid: [],
+        skippedUnverified: [],
+        truncatedCount: 0,
+        error: 'Session is not connected.'
+      };
+    }
+
+    const rate = this.checkLpcRateLimit(chatJid);
+    if (!rate.allowed) {
+      return {
+        sent: false,
+        mentionedJids: [],
+        skippedInvalid: [],
+        skippedUnverified: [],
+        truncatedCount: 0,
+        error: rate.reason
+      };
+    }
+
+    // Cancel any previous in-flight LPC lookup for this session
+    this.cancelActiveLpc();
+    const controller = new AbortController();
+    this.lpcAbortController = controller;
 
     try {
-      if (this.lpcTargets.length === 0) {
-        await this.addLog('warn', 'LPC spam: No targets to mention.');
-        await this.sendSafe(chatJid, { text: '⚠️ [HAXTANX BOT] LPC targets list is empty. Mention a user via .lpc @user' });
-        this.isLpcRunning = false;
-        return;
+      const { targets, invalidTokens, unverifiedTargets } = await resolveLpcTargets(
+        msg,
+        rawTargetArgs,
+        this.identityStore,
+        this.sock,
+        isGroup ? chatJid : null
+      );
+
+      if (controller.signal.aborted) {
+        return { sent: false, mentionedJids: [], skippedInvalid: invalidTokens, skippedUnverified: [], truncatedCount: 0, cancelled: true };
       }
 
-      const mentionsStr = this.lpcTargets.map(t => `@${extractUserPart(t)}`).join(' , ');
+      // Strictly refuse to target unverified identities
+      const verifiedTargets = targets.filter(t => t.verified);
+      const skippedUnverified = unverifiedTargets.map(t => `+${t.pn || extractUserPart(t.jid)}`);
 
-      const spamLines = readLinesFromFile(LPC_FILE_PATH);
-      if (spamLines.length === 0) {
-        await this.addLog('warn', 'LPC spam: lpc.txt is empty.');
-        this.isLpcRunning = false;
-        return;
+      if (verifiedTargets.length === 0) {
+        return {
+          sent: false,
+          mentionedJids: [],
+          skippedInvalid: invalidTokens,
+          skippedUnverified,
+          truncatedCount: 0,
+          error: 'No WhatsApp-verified targets found. Unverified numbers cannot be mentioned.'
+        };
       }
-      const rawText = spamLines[Math.floor(Math.random() * spamLines.length)];
 
-      const watermark = getRandomWatermark();
-      const textToSend = `${mentionsStr}\n\n⚔️ *ʟᴘᴄ:* ${rawText}\n\n${watermark}`;
+      const cappedTargets = verifiedTargets.slice(0, MAX_LPC_TARGETS_PER_CALL);
+      const truncatedCount = Math.max(0, verifiedTargets.length - cappedTargets.length);
+      const mentionJids = cappedTargets.map(t => t.jid);
+      const mentionsStr = mentionJids.map(j => `@${extractUserPart(j)}`).join(' ');
+
+      if (controller.signal.aborted || !this.isConnected || !this.sock) {
+        return { sent: false, mentionedJids: [], skippedInvalid: invalidTokens, skippedUnverified, truncatedCount, cancelled: true };
+      }
+
+      const now = Date.now();
+      this.lpcLastSentByChat.set(chatJid, now);
+      this.lpcCallTimestamps.push(now);
 
       await this.sendSafe(chatJid, {
-        text: textToSend,
-        mentions: this.lpcTargets
+        text: `📌 Ping: ${mentionsStr}`,
+        mentions: mentionJids
       });
-      await this.addLog('success', `LPC spam sent to chat mentioning ${this.lpcTargets.length} targets`);
 
-      config.stats = { ...config.stats, replies: (config.stats?.replies || 0) + 1 };
-      this.markStatsDirty();
-
-    } catch (err: any) {
-      await this.addLog('error', `LPC loop error: ${err.message}`);
-    }
-
-    const defaultLpcDelays = [8000, 10000, 12000];
-    const delayMs = config.delays?.lpc
-      ? (config.delays.lpc * 1000)
-      : defaultLpcDelays[Math.floor(Math.random() * defaultLpcDelays.length)];
-
-    this.lpcTimer = setTimeout(async () => {
-      const latest = await this.getSessionConfig();
-      if (latest && this.isLpcRunning && this.isConnected) {
-        this.runLpcSpam(chatJid, latest);
+      const current = await this.getSessionConfig();
+      if (current) {
+        current.stats = { ...current.stats, replies: (current.stats?.replies || 0) + 1 };
+        this.markStatsDirty();
       }
-    }, delayMs);
+      await this.addLog('success', `[LPC] Sent one-time mention to ${mentionJids.length} verified target(s).`);
+
+      return {
+        sent: true,
+        mentionedJids: mentionJids,
+        skippedInvalid: invalidTokens,
+        skippedUnverified,
+        truncatedCount
+      };
+    } catch (err: any) {
+      if (controller.signal.aborted) {
+        return { sent: false, mentionedJids: [], skippedInvalid: [], skippedUnverified: [], truncatedCount: 0, cancelled: true };
+      }
+      const errMsg = err?.message || 'Unknown LPC error';
+      await this.addLog('error', `[LPC] One-time mention failed: ${errMsg}`);
+      return { sent: false, mentionedJids: [], skippedInvalid: [], skippedUnverified: [], truncatedCount: 0, error: errMsg };
+    } finally {
+      if (this.lpcAbortController === controller) {
+        this.lpcAbortController = null;
+      }
+    }
   }
 
   private async handleCommand(
@@ -1239,11 +1426,19 @@ export class WhatsAppBotInstance {
         break;
 
       case 'addbot': {
-        const isMain = config.owners?.includes(senderPhone) || senderPhone === config.phoneNumber;
-        const isHamza = senderPhone === '923012345678' || senderPhone === '923078440536' || senderPhone === '923000867825'; // Fallback admin numbers
-        
-        if (!isMain && !isHamza) {
-          return reply('❌ Unauthorized: Only the main administrator can provision new WhatsApp bot nodes.');
+        const botJid = normalizeJid(this.sock?.user?.id);
+        const botLid = normalizeJid(this.sock?.user?.lid);
+        const isMain = isOwnerIdentity(
+          config.owners,
+          config.phoneNumber,
+          botJid,
+          botLid,
+          senderJid,
+          this.identityStore,
+          mainOwnerLids
+        );
+        if (!isMain) {
+          return reply('❌ Unauthorized: Only a registered session owner can provision new WhatsApp bot nodes.');
         }
 
         const rawPhone = args[1]?.trim();
@@ -1304,22 +1499,17 @@ export class WhatsAppBotInstance {
 
         await saveSession(newSessionPayload);
 
-        // Spawn instance and request custom pairing code ONCE via connect(phone)
+        // Spawn instance and request custom pairing code ONCE without overwriting WS callbacks
         const newSession = SessionManager.getOrCreateInstance(newId);
-        let pairingSent = false;
-        newSession.registerCallbacks({
-          onPairing: async (pairingCode) => {
-            if (pairingSent) return;
-            pairingSent = true;
-            await reply(`╔════════════════════════╗\n` +
-                        `    🛰️  𝐍𝐎𝐃𝐄  𝐀𝐂𝐓𝐈𝐕𝐀𝐓𝐄🇩\n` +
-                        `╚════════════════════════╝\n` +
-                        `┃ 🆔 𝐍𝐚𝐦𝐞: ${newId.replace('_', ' ')}\n` +
-                        `┃ 📱 𝐍𝐮𝐦: ${phone}\n` +
-                        `┃ 🔑 𝐂𝐨𝐝𝐞: *${pairingCode}*\n` +
-                        `┃ ⏳ Waiting for WhatsApp link...\n` +
-                        `╚════════════════════════╝`);
-          }
+        newSession.oncePairing(async (pairingCode) => {
+          await reply(`╔════════════════════════╗\n` +
+                      `    🛰️  𝐍𝐎𝐃𝐄  𝐀𝐂𝐓𝐈𝐕𝐀𝐓𝐄🇩\n` +
+                      `╚════════════════════════╝\n` +
+                      `┃ 🆔 𝐍𝐚𝐦𝐞: ${newId.replace('_', ' ')}\n` +
+                      `┃ 📱 𝐍𝐮𝐦: ${phone}\n` +
+                      `┃ 🔑 𝐂𝐨𝐝𝐞: *${pairingCode}*\n` +
+                      `┃ ⏳ Waiting for WhatsApp link...\n` +
+                      `╚════════════════════════╝`);
         });
         newSession.connect(phone).catch(async (e: any) => {
           await reply(`❌ Failure generating pairing: ${e.message}. Launch bot via panel.`);
@@ -1371,9 +1561,9 @@ export class WhatsAppBotInstance {
           `◽ \`${activePrefix}rm htr <phone_or_reply>\` - Remove number from HTR auto-reply list\n` +
           `◽ \`${activePrefix}add hname <name>\` - Set hater target response prefix title\n` +
           `◽ \`${activePrefix}add hrtext <text>\` - Append custom response text inside htr.txt\n\n` +
-          `⚔️ *💥 𝙇𝙋𝘾 𝙎𝙋𝘼𝙈:*\n` +
-          `◽ \`.lpc @user\` - Initialize pings with tags from lpc.txt\n` +
-          `◽ \`stop lpc\` / \`stopall\` - Stop LPC spamming instantly\n` +
+          `⚔️ *💥 𝙇𝙋𝘾 (One-Time Verified Mention):*\n` +
+          `◽ \`.lpc @user\` - Send a single rate-limited mention to verified user(s) (max ${MAX_LPC_TARGETS_PER_CALL})\n` +
+          `◽ \`stop lpc\` / \`stopall\` - Cancel any in-flight LPC mention\n` +
           `◽ \`${activePrefix}add lptxt <text>\` - Append line inside lpc.txt\n` +
           `◽ \`${activePrefix}rm lptxt <text>\` - Remove line from lpc.txt\n\n` +
           `🎯 *🔥 𝙏𝙀𝙈𝙋 𝙎𝙋𝘼𝙈:*\n` +
@@ -1542,25 +1732,16 @@ export class WhatsAppBotInstance {
           await this.persistActiveLoopsState();
           await reply('✅ Hax spam loop has been terminated.');
         } else if (target === 'lpc' || target === 'all') {
-          this.isLpcRunning = false;
-          this.lpcChatJid = null;
-          this.lpcTargets = [];
-          if (this.lpcTimer) {
-            clearTimeout(this.lpcTimer);
-            this.lpcTimer = null;
-          }
+          const cancelled = this.cancelActiveLpc();
           await this.persistActiveLoopsState();
-          await reply('✅ LPC spam loops halted.');
+          await reply(cancelled ? '✅ Pending LPC mention cancelled.' : 'ℹ️ No repeating LPC loop is active (LPC is one-time only).');
         } else {
           this.isHaxRunning = false;
           this.haxChatJid = null;
-          this.isLpcRunning = false;
-          this.lpcChatJid = null;
-          this.lpcTargets = [];
+          this.cancelActiveLpc();
           if (this.haxTimer) { clearTimeout(this.haxTimer); this.haxTimer = null; }
-          if (this.lpcTimer) { clearTimeout(this.lpcTimer); this.lpcTimer = null; }
           await this.persistActiveLoopsState();
-          await reply('🛡️ All active background spamming systems successfully shutdown.');
+          await reply('🛡️ All active background operations successfully stopped.');
         }
         break;
       }
@@ -1568,74 +1749,66 @@ export class WhatsAppBotInstance {
       case 'stopall': {
         this.isHaxRunning = false;
         this.haxChatJid = null;
-        this.isLpcRunning = false;
-        this.lpcChatJid = null;
-        this.lpcTargets = [];
+        this.cancelActiveLpc();
         if (this.haxTimer) { clearTimeout(this.haxTimer); this.haxTimer = null; }
-        if (this.lpcTimer) { clearTimeout(this.lpcTimer); this.lpcTimer = null; }
         await this.persistActiveLoopsState();
-        await reply('🛡️ All active background spamming systems successfully shutdown.');
+        await reply('🛡️ All active background operations successfully stopped.');
         break;
       }
 
       case 'stoplpc': {
-        this.isLpcRunning = false;
-        this.lpcChatJid = null;
-        this.lpcTargets = [];
-        if (this.lpcTimer) { clearTimeout(this.lpcTimer); this.lpcTimer = null; }
+        const cancelled = this.cancelActiveLpc();
         await this.persistActiveLoopsState();
-        await reply('✅ LPC spam loops halted.');
+        await reply(cancelled ? '✅ Pending LPC mention cancelled.' : 'ℹ️ No repeating LPC loop is active (LPC is one-time only).');
         break;
       }
 
       case 'lpc': {
         const action = args[1]?.toLowerCase();
         if (action === 'stop') {
-          this.isLpcRunning = false;
-          this.lpcChatJid = null;
-          this.lpcTargets = [];
-          if (this.lpcTimer) {
-            clearTimeout(this.lpcTimer);
-            this.lpcTimer = null;
-          }
+          const cancelled = this.cancelActiveLpc();
           await this.persistActiveLoopsState();
-          await reply('✅ LPC spam loops halted.');
+          await reply(cancelled ? '✅ Pending LPC mention cancelled.' : 'ℹ️ No repeating LPC loop is active (LPC is one-time only).');
           break;
         }
 
         const rawTargetArgs = args.slice(1);
-        const { targets, invalidTokens, unverifiedTargets } = await resolveLpcTargets(
-          msg,
-          rawTargetArgs,
-          this.identityStore,
-          this.sock,
-          isGroup ? chatJid : null
-        );
-
-        if (targets.length === 0) {
-          const detail = invalidTokens.length > 0
-            ? `\nUnresolved/unregistered target(s): ${invalidTokens.join(', ')}`
-            : '';
+        if (rawTargetArgs.length === 0 && !msg?.message?.extendedTextMessage?.contextInfo?.mentionedJid?.length) {
           return reply(
-            `❌ Please provide a valid phone number (with country code) or a real WhatsApp @mention.\n` +
-            `Examples: \`${prefix}lpc 923000000000\` or \`${prefix}lpc @user\`${detail}`
+            `❌ Please provide a verified WhatsApp @mention or registered phone number.\n` +
+            `Examples: \`${prefix}lpc @user\` or \`${prefix}lpc 923000000000\` (one-time, max ${MAX_LPC_TARGETS_PER_CALL} targets, 30s cooldown)`
           );
         }
 
-        const resolvedJids = targets.map(t => t.jid);
-        this.isLpcRunning = true;
-        this.lpcChatJid = chatJid;
-        this.lpcTargets = resolvedJids;
-        await this.persistActiveLoopsState();
-        this.runLpcSpam(chatJid, config);
+        const result = await this.sendLpcMentionOnce(chatJid, msg, rawTargetArgs, isGroup);
+        if (result.cancelled) {
+          return reply('✅ LPC mention request cancelled.');
+        }
+        if (!result.sent) {
+          const notes: string[] = [];
+          if (result.skippedInvalid.length > 0) {
+            notes.push(`Invalid/unregistered: ${result.skippedInvalid.join(', ')}`);
+          }
+          if (result.skippedUnverified.length > 0) {
+            notes.push(`Unverified (blocked): ${result.skippedUnverified.join(', ')}`);
+          }
+          const detail = notes.length > 0 ? `\n${notes.join('\n')}` : '';
+          return reply(`❌ ${result.error || 'LPC mention was not sent.'}${detail}`);
+        }
 
-        const skippedNote = invalidTokens.length > 0
-          ? `\n⚠️ Skipped invalid/unregistered target(s): ${invalidTokens.join(', ')}`
-          : '';
-        const unverifiedNote = unverifiedTargets.length > 0
-          ? `\n⚠️ Unverified number(s) (WhatsApp lookup could not confirm): ${unverifiedTargets.map(t => `+${t.pn || extractUserPart(t.jid)}`).join(', ')}`
-          : '';
-        await reply(`⚔️ *LPC ATTACK SHIFTED* - Flooding targeted tags (${resolvedJids.length} user(s)) with dynamic pings (8s/10s/12s delay).${skippedNote}${unverifiedNote}`);
+        const notes: string[] = [];
+        if (result.skippedInvalid.length > 0) {
+          notes.push(`⚠️ Skipped invalid/unregistered target(s): ${result.skippedInvalid.join(', ')}`);
+        }
+        if (result.skippedUnverified.length > 0) {
+          notes.push(`⚠️ Skipped unverified target(s): ${result.skippedUnverified.join(', ')}`);
+        }
+        if (result.truncatedCount > 0) {
+          notes.push(`⚠️ Capped at ${MAX_LPC_TARGETS_PER_CALL} targets (${result.truncatedCount} omitted).`);
+        }
+        if (notes.length > 0) {
+          await reply(notes.join('\n'));
+        }
         break;
       }
 
@@ -1644,18 +1817,20 @@ export class WhatsAppBotInstance {
         break;
 
       case 'addowner': {
-        const phone = args[1]?.replace(/\D/g, '');
-        if (!phone) return reply('❌ Please specify a valid phone number.');
-        const updated = Array.from(new Set([...(config.owners || []), phone]));
+        const phone = normalizePhoneNumber(args[1] || '');
+        if (!phone) return reply('❌ Please specify a valid international phone number (7-15 digits with country code).');
+        const currentOwners = Array.isArray(config.owners) ? config.owners : [];
+        const already = currentOwners.some(o => this.identityStore.areSameIdentity(o, phone));
+        const updated = already ? currentOwners : [...currentOwners, phone];
         await updateDoc(sessionRef, { owners: updated });
-        await reply(`✅ Added +${phone} to the bot owner registry.`);
+        await reply(already ? `ℹ️ +${phone} is already registered as an owner.` : `✅ Added +${phone} to the bot owner registry.`);
         break;
       }
 
       case 'removeowner': {
-        const phone = args[1]?.replace(/\D/g, '');
-        if (!phone) return reply('❌ Please specify phone number.');
-        const updated = (config.owners || []).filter(o => o !== phone);
+        const phone = normalizePhoneNumber(args[1] || '');
+        if (!phone) return reply('❌ Please specify a valid phone number.');
+        const updated = (config.owners || []).filter(o => !this.identityStore.areSameIdentity(o, phone));
         await updateDoc(sessionRef, { owners: updated });
         await reply(`✅ Removed +${phone} from owner list.`);
         break;
@@ -1685,25 +1860,26 @@ export class WhatsAppBotInstance {
 
       case 'mute': {
         if (!isGroup) return reply('❌ This command must be executed within WhatsApp groups.');
-        const tJid = msg.message?.extendedTextMessage?.contextInfo?.mentionedJid?.[0] || 
+        const tJidRaw = msg.message?.extendedTextMessage?.contextInfo?.mentionedJid?.[0] || 
                      msg.message?.extendedTextMessage?.contextInfo?.participant;
+        const tJid = normalizeJid(tJidRaw);
         if (!tJid) return reply('⚠️ Mention or reply to a user to mute/track.');
-        const phone = tJid.split('@')[0];
-        const updated = Array.from(new Set([...(config.muted || []), phone]));
+        const entry = tJid.endsWith('@s.whatsapp.net') ? extractUserPart(tJid) : tJid;
+        const updated = Array.from(new Set([...(config.muted || []), entry]));
         await updateDoc(sessionRef, { muted: updated });
-        await reply(`✅ Muted and registered auto-responders for @${phone}`, [tJid]);
+        await reply(`✅ Muted and registered auto-responders for @${extractUserPart(tJid)}`, [tJid]);
         break;
       }
 
       case 'unmute': {
         if (!isGroup) return reply('❌ This command must be executed within groups.');
-        const tJid = msg.message?.extendedTextMessage?.contextInfo?.mentionedJid?.[0] || 
+        const tJidRaw = msg.message?.extendedTextMessage?.contextInfo?.mentionedJid?.[0] || 
                      msg.message?.extendedTextMessage?.contextInfo?.participant;
+        const tJid = normalizeJid(tJidRaw);
         if (!tJid) return reply('⚠️ Mention or reply to a user.');
-        const phone = tJid.split('@')[0];
-        const updated = (config.muted || []).filter(p => p !== phone);
+        const updated = (config.muted || []).filter(p => !this.identityStore.areSameIdentity(p, tJid));
         await updateDoc(sessionRef, { muted: updated });
-        await reply(`✅ Unmuted and deactivated triggers for @${phone}`, [tJid]);
+        await reply(`✅ Unmuted and deactivated triggers for @${extractUserPart(tJid)}`, [tJid]);
         break;
       }
 
@@ -2101,7 +2277,7 @@ export class WhatsAppBotInstance {
     }
   }
 
-  public shutdown() {
+  public shutdown(emitDisconnectedStatus = true) {
     this.connectGeneration++;
     this.isConnected = false;
     this.isConnecting = false;
@@ -2109,7 +2285,10 @@ export class WhatsAppBotInstance {
     this.pairingCode = null;
     this.pendingPairPhone = null;
     this.pairingRequestedForPhone = null;
+    this.pairingInFlight = null;
+    this.oncePairingCallback = null;
     this.pendingMessages = [];
+    this.cancelActiveLpc();
 
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -2135,10 +2314,6 @@ export class WhatsAppBotInstance {
       clearTimeout(this.haxTimer);
       this.haxTimer = null;
     }
-    if (this.lpcTimer) {
-      clearTimeout(this.lpcTimer);
-      this.lpcTimer = null;
-    }
     for (const interval of this.tempIntervals.values()) {
       clearInterval(interval);
     }
@@ -2155,8 +2330,10 @@ export class WhatsAppBotInstance {
       this.sock = null;
     }
 
-    if (this.onStatusCallback) {
-      this.onStatusCallback('Disconnected');
+    if (emitDisconnectedStatus) {
+      this.emitStatus('Disconnected');
+    } else {
+      this.lastStatus = 'Disconnected';
     }
     this.addLog('sys', 'Bot session terminated.');
   }
@@ -2165,7 +2342,7 @@ export class WhatsAppBotInstance {
     try {
       const activeLoops = {
         haxChats: this.isHaxRunning && this.haxChatJid ? [this.haxChatJid] : [],
-        lpcChats: this.isLpcRunning && this.lpcChatJid ? [{ chatJid: this.lpcChatJid, targets: this.lpcTargets }] : [],
+        lpcChats: [],
         leakChats: Array.from(this.leakChats),
         mentChats: Array.from(this.mentChats),
         tempChats: Array.from(this.tempIntervals.keys()).map(chatJid => ({
@@ -2203,17 +2380,10 @@ export class WhatsAppBotInstance {
         }
       }
 
-      // 2. Recover LPC loop
-      if (state.lpcChats && state.lpcChats.length > 0) {
-        for (const lco of state.lpcChats) {
-          if (!this.isLpcRunning) {
-            this.isLpcRunning = true;
-            this.lpcChatJid = lco.chatJid;
-            this.lpcTargets = lco.targets || [];
-            await this.addLog('info', `Resuming LPC spam loop in chat ${lco.chatJid} targeting ${this.lpcTargets.length} users...`);
-            this.runLpcSpam(lco.chatJid, config);
-          }
-        }
+      // 2. Repeating LPC loops are permanently disabled (clear any legacy persisted entry)
+      if (Array.isArray(state.lpcChats) && state.lpcChats.length > 0) {
+        await this.addLog('warn', 'Skipping legacy LPC loop recovery: automatic repeating LPC tagging is disabled.');
+        await this.persistActiveLoopsState();
       }
 
       // 3. Recover Leak loop

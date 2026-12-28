@@ -17,6 +17,7 @@ interface ActiveSessionViewProps {
 
 export const ActiveSessionView: React.FC<ActiveSessionViewProps> = ({ session, onBack }) => {
   const [sessionStatus, setSessionStatus] = useState<BotSession['status']>(session.status);
+  const [liveError, setLiveError] = useState<string | undefined>(session.errorReason);
   const [wsQr, setWsQr] = useState<string | null>(null);
   const [qrBlobUrl, setQrBlobUrl] = useState<string | null>(null);
   const [wsPairing, setWsPairing] = useState<string | null>(null);
@@ -38,7 +39,19 @@ export const ActiveSessionView: React.FC<ActiveSessionViewProps> = ({ session, o
       try {
         const parsed = JSON.parse(event.data);
         if (parsed.type === 'status') {
-          if (parsed.data) setSessionStatus(parsed.data);
+          if (parsed.data) {
+            setSessionStatus(parsed.data);
+            if (parsed.data === 'Connected' || parsed.data === 'Disconnected' || parsed.data === 'Error') {
+              setWsQr(null);
+              setWsPairing(null);
+            }
+            if (parsed.data === 'Connected' || parsed.data === 'Connecting') {
+              setLiveError(undefined);
+            }
+          }
+          if (typeof parsed.error === 'string' && parsed.error) {
+            setLiveError(parsed.error);
+          }
           if (parsed.qr) setWsQr(parsed.qr);
           if (parsed.pairing) setWsPairing(parsed.pairing);
         } else if (parsed.type === 'qr') {
@@ -235,11 +248,11 @@ export const ActiveSessionView: React.FC<ActiveSessionViewProps> = ({ session, o
         </div>
       </div>
 
-      {session.errorReason && sessionStatus === 'Error' && (
+      {liveError && (sessionStatus === 'Error' || sessionStatus === 'Disconnected') && (
         <div className="bg-red-500/10 border border-red-500/20 text-red-400 text-xs px-4 py-3 rounded-xl mb-6 flex items-start gap-2">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <div>
-            <span className="font-semibold">Engine Crash: </span> {session.errorReason}
+            <span className="font-semibold">Engine Status: </span> {liveError}
           </div>
         </div>
       )}

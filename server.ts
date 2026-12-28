@@ -343,7 +343,7 @@ app.post('/api/sessions/start', requireAuth, requireCsrf, async (req: Authentica
     console.log(`[REST] Booting session: ${sessionId}`);
     const inst = SessionManager.getOrCreateInstance(sessionId);
     bindBotEvents(sessionId, inst);
-    inst.connect(phoneNumberToPair);
+    inst.connect(phoneNumberToPair).catch(() => {});
 
     res.json({ success: true, message: 'Bot session boot requested successfully.' });
   } catch (err) {
@@ -745,7 +745,8 @@ wss.on('connection', (ws) => {
         if (inst) {
           ws.send(JSON.stringify({
             type: 'status',
-            data: inst.isConnected ? 'Connected' : (inst.isConnecting ? 'Connecting' : 'Disconnected'),
+            data: inst.isConnected ? 'Connected' : (inst.isConnecting ? 'Connecting' : inst.lastStatus),
+            error: inst.lastError,
             qr: inst.qrCode,
             pairing: inst.pairingCode
           }));
