@@ -1,0 +1,27 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env
+.env*
+!.env.example
+
+# Local databases and persistent session data
+data/supabase_db.json
+data/*.json
+data/*.db
+data/*.sqlite
+data/*.sqlite3
+data/auth/
+data/sessions/
+data/creds/
+data/keys/
+data/logs/
+data/tmp/
+
+# Logs and temporary uploads
+logs/
+tmp/
+uploads/
