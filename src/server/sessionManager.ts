@@ -2392,6 +2392,13 @@ export class WhatsAppBotInstance {
     }
   }
 
+  public stopTempLoops(): void {
+    for (const interval of this.tempIntervals.values()) {
+      clearInterval(interval);
+    }
+    this.tempIntervals.clear();
+  }
+
   public shutdown(emitDisconnectedStatus = true) {
     this.connectGeneration++;
     this.isConnected = false;
