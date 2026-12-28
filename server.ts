@@ -509,7 +509,15 @@ app.post('/api/supabase/sessions/create', requireAuth, requireCsrf, async (req: 
       createdAt: Date.now()
     };
 
-    await dbSaveSession(safeSession);
+    const saveResult = await dbSaveSession(safeSession);
+    if (!saveResult.ok || saveResult.skipped || saveResult.stale) {
+      console.error('[REST] Create session persistence failed:', saveResult.reason || 'unknown');
+      res.status(saveResult.reason === 'not_found' ? 404 : 503).json({
+        error: 'Failed to persist session profile.',
+        reason: saveResult.reason || 'persistence_failed'
+      });
+      return;
+    }
     res.status(201).json({ success: true, session: safeSession });
   } catch (err) {
     console.error('[REST] Create session error:', err instanceof Error ? err.message : 'unknown');
@@ -544,7 +552,15 @@ app.post('/api/supabase/sessions/update', requireAuth, requireCsrf, async (req: 
       };
     }
 
-    await dbUpdateSessionFields(sessionId, sanitizedFields);
+    const updateResult = await dbUpdateSessionFields(sessionId, sanitizedFields);
+    if (!updateResult.ok || updateResult.skipped || updateResult.stale) {
+      console.error('[REST] Update session persistence failed:', updateResult.reason || 'unknown');
+      res.status(updateResult.reason === 'not_found' ? 404 : 503).json({
+        error: 'Failed to persist session update.',
+        reason: updateResult.reason || 'persistence_failed'
+      });
+      return;
+    }
     SessionManager.invalidateSessionCache(sessionId);
     res.json({ success: true });
   } catch (err) {
@@ -567,13 +583,18 @@ app.post('/api/supabase/sessions/delete', requireAuth, requireCsrf, async (req: 
       return;
     }
 
+    const deleted = await dbDeleteSession(sessionId);
+    if (!deleted) {
+      console.error('[REST] Delete session persistence failed for:', sessionId);
+      res.status(503).json({ error: 'Failed to persist session deletion.' });
+      return;
+    }
+
     const inst = SessionManager.getInstance(sessionId);
     if (inst) {
       inst.shutdown();
       SessionManager.removeInstance(sessionId);
     }
-
-    await dbDeleteSession(sessionId);
     res.json({ success: true });
   } catch (err) {
     console.error('[REST] Delete session error:', err instanceof Error ? err.message : 'unknown');
