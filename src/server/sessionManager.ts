@@ -1279,10 +1279,15 @@ export class WhatsAppBotInstance {
     return false;
   }
 
-  private checkLpcRateLimit(chatJid: string): { allowed: true; retryAfterSec?: never; reason?: never } | { allowed: false; retryAfterSec: number; reason: string } {
+  /**
+   * Atomically checks and reserves LPC capacity before any asynchronous lookup.
+   * Reservations are intentionally consumed even if a lookup is cancelled or fails:
+   * refunding them could let concurrent retries bypass the flood limits.
+   */
+  private reserveLpcRateLimit(chatJid: string): { allowed: true } | { allowed: false; retryAfterSec: number; reason: string } {
     const now = Date.now();
     const lastChatSent = this.lpcLastSentByChat.get(chatJid);
-    if (lastChatSent && now - lastChatSent < LPC_COOLDOWN_MS) {
+    if (lastChatSent !== undefined && now - lastChatSent < LPC_COOLDOWN_MS) {
       const retryAfterSec = Math.ceil((LPC_COOLDOWN_MS - (now - lastChatSent)) / 1000);
       return {
         allowed: false,
@@ -1302,6 +1307,9 @@ export class WhatsAppBotInstance {
       };
     }
 
+    // No await occurs between admission and reservation, so concurrent calls observe it.
+    this.lpcLastSentByChat.set(chatJid, now);
+    this.lpcCallTimestamps.push(now);
     return { allowed: true };
   }
 
@@ -1324,7 +1332,9 @@ export class WhatsAppBotInstance {
     error?: string;
     cancelled?: boolean;
   }> {
-    if (!this.sock || !this.isConnected) {
+    const socket = this.sock;
+    const generation = this.connectGeneration;
+    if (!socket || !this.isConnected) {
       return {
         sent: false,
         mentionedJids: [],
@@ -1335,7 +1345,7 @@ export class WhatsAppBotInstance {
       };
     }
 
-    const rate = this.checkLpcRateLimit(chatJid);
+    const rate = this.reserveLpcRateLimit(chatJid);
     if (!rate.allowed) {
       return {
         sent: false,
@@ -1357,11 +1367,12 @@ export class WhatsAppBotInstance {
         msg,
         rawTargetArgs,
         this.identityStore,
-        this.sock,
-        isGroup ? chatJid : null
+        socket,
+        isGroup ? chatJid : null,
+        controller.signal
       );
 
-      if (controller.signal.aborted) {
+      if (controller.signal.aborted || this.connectGeneration !== generation || this.sock !== socket || !this.isConnected) {
         return { sent: false, mentionedJids: [], skippedInvalid: invalidTokens, skippedUnverified: [], truncatedCount: 0, cancelled: true };
       }
 
@@ -1385,18 +1396,16 @@ export class WhatsAppBotInstance {
       const mentionJids = cappedTargets.map(t => t.jid);
       const mentionsStr = mentionJids.map(j => `@${extractUserPart(j)}`).join(' ');
 
-      if (controller.signal.aborted || !this.isConnected || !this.sock) {
+      if (controller.signal.aborted || this.connectGeneration !== generation || this.sock !== socket || !this.isConnected) {
         return { sent: false, mentionedJids: [], skippedInvalid: invalidTokens, skippedUnverified, truncatedCount, cancelled: true };
       }
 
-      const now = Date.now();
-      this.lpcLastSentByChat.set(chatJid, now);
-      this.lpcCallTimestamps.push(now);
-
-      await this.sendSafe(chatJid, {
+      // Use the captured socket so a reconnect cannot redirect this request to a new session.
+      const sent = await socket.sendMessage(chatJid, {
         text: `📌 Ping: ${mentionsStr}`,
         mentions: mentionJids
       });
+      this.recordSentMessageId(sent);
 
       const current = await this.getSessionConfig();
       if (current) {
