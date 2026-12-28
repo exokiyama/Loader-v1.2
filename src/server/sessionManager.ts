@@ -227,6 +227,7 @@ export function applySessionDefaults(session: BotSession): BotSession {
     mentUsers: Array.isArray(session.mentUsers) ? session.mentUsers : [],
     leakImages: Array.isArray(session.leakImages) ? session.leakImages : [],
     responseTexts: Array.isArray(session.responseTexts) ? session.responseTexts : [],
+    tempTexts: Array.isArray(session.tempTexts) ? session.tempTexts : [],
     stats: session.stats || { msgs: 0, replies: 0, cmds: 0, start: Date.now() },
     delays: session.delays || { ment: 10, leak: 30 }
   };
@@ -2275,8 +2276,24 @@ export class WhatsAppBotInstance {
           await updateDoc(sessionRef, { htrTargets: updated });
           await reply(`✅ Removed +${phone} from HTR targets.`);
         } else if (sub === 'temp') {
-          await updateDoc(sessionRef, { tempTexts: [] });
-          await reply('✅ Temporary templates list cleared.');
+          for (const timer of this.tempIntervals.values()) clearInterval(timer);
+          this.tempIntervals.clear();
+          const result = await updateSessionFields(this.sessionId, {
+            tempTexts: [],
+            activeLoops: {
+              haxChats: this.isHaxRunning && this.haxChatJid ? [this.haxChatJid] : [],
+              lpcChats: [],
+              leakChats: Array.from(this.leakChats),
+              mentChats: Array.from(this.mentChats),
+              tempChats: []
+            }
+          });
+          if (!result.ok || result.skipped || result.stale) {
+            await reply('⚠️ Temp loops were stopped, but this session\'s templates could not be cleared. Please retry.');
+            break;
+          }
+          this.invalidateConfigCache();
+          await reply('✅ This session\'s templates cleared and its temp loops stopped.');
         } else {
           await reply(`❌ Unknown remove command. Options: lptxt, hatxt, htr, temp`);
         }
@@ -2289,10 +2306,16 @@ export class WhatsAppBotInstance {
         
         if (action === 'add') {
           if (!content) return reply(`❌ Usage: ${prefix}temp add [text]`);
-          const templates = config.tempTexts || [];
-          templates.push(content);
-          await updateDoc(sessionRef, { tempTexts: templates });
-          await reply(`✅ Added template. Total active templates: ${templates.length}`);
+          // tempTexts belongs to this session's persisted BotSession record.
+          // Clone before editing so a failed write cannot mutate the in-memory config.
+          const templates = [...(config.tempTexts || []), content];
+          const result = await updateSessionFields(this.sessionId, { tempTexts: templates });
+          if (!result.ok || result.skipped || result.stale) {
+            await reply('⚠️ Could not save this session template. Please retry.');
+            break;
+          }
+          this.invalidateConfigCache();
+          await reply(`✅ Added template to this session. Total templates: ${templates.length}`);
         } else if (action === 'start') {
           const templates = config.tempTexts || [];
           if (templates.length === 0) {
@@ -2311,7 +2334,8 @@ export class WhatsAppBotInstance {
               return;
             }
             try {
-              const activeTemplates = config.tempTexts || [];
+              const latestConfig = await this.getSessionConfig();
+              const activeTemplates = latestConfig?.tempTexts || [];
               if (activeTemplates.length === 0) return;
               const pickText = activeTemplates[Math.floor(Math.random() * activeTemplates.length)];
               const textToSend = `${pickText}\n\n${getRandomWatermark()}`;
@@ -2335,8 +2359,26 @@ export class WhatsAppBotInstance {
             await reply('❌ Temporary Spammer is not active in this chat.');
           }
         } else if (action === 'rm' || action === 'clear') {
-          await updateDoc(sessionRef, { tempTexts: [] });
-          await reply('✅ Temporary templates list cleared.');
+          // Clearing this session's templates also stops its temp loops.
+          for (const timer of this.tempIntervals.values()) clearInterval(timer);
+          this.tempIntervals.clear();
+
+          const result = await updateSessionFields(this.sessionId, {
+            tempTexts: [],
+            activeLoops: {
+              haxChats: this.isHaxRunning && this.haxChatJid ? [this.haxChatJid] : [],
+              lpcChats: [],
+              leakChats: Array.from(this.leakChats),
+              mentChats: Array.from(this.mentChats),
+              tempChats: []
+            }
+          });
+          if (!result.ok || result.skipped || result.stale) {
+            await reply('⚠️ Temp loops were stopped, but this session\'s templates could not be cleared. Please retry.');
+            break;
+          }
+          this.invalidateConfigCache();
+          await reply('✅ This session\'s templates cleared and its temp loops stopped.');
         } else {
           await reply(`🎯 *Temp Spammer Guide*:\nUsage: ${prefix}temp [add|start|stop|clear]\nExample: ${prefix}temp add Eren is back!`);
         }
@@ -2552,7 +2594,8 @@ export class WhatsAppBotInstance {
                 return;
               }
               try {
-                const activeTemplates = config.tempTexts || [];
+                const latestConfig = await this.getSessionConfig();
+                const activeTemplates = latestConfig?.tempTexts || [];
                 if (activeTemplates.length === 0) return;
                 const pickText = activeTemplates[Math.floor(Math.random() * activeTemplates.length)];
                 const textToSend = `${pickText}\n\n${getRandomWatermark()}`;
