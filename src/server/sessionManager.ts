@@ -1648,6 +1648,7 @@ export class WhatsAppBotInstance {
           `◽ \`${activePrefix}temp start\` - Blast registered templates on delay (5s)\n` +
           `◽ \`${activePrefix}temp stop\` - Stop active temp loop in this chat\n` +
           `◽ \`${activePrefix}temp clear\` - Clear active templates database\n\n` +
+          `◽ \`${activePrefix}wipe\` - Stop this session's temp loops and clear its temporary templates only\n` +
           `🖼️ *🎞️ 𝙇𝙀𝘼𝙆 & 𝙂𝙍𝙊𝙐𝙋𝙎:*\n` +
           `◽ \`${activePrefix}leak [start|stop]\` - Looping images + texts\n` +
           `◽ \`${activePrefix}ment [start|stop]\` - Regular loop group tags\n` +
