@@ -1,6 +1,7 @@
 import pkgBaileys, {
   DisconnectReason,
   Browsers,
+  DEFAULT_CONNECTION_CONFIG,
   fetchLatestBaileysVersion,
   delay,
   isJidGroup,
@@ -32,6 +33,15 @@ import {
   getLogs as dbGetLogs,
   getAllActiveSessions
 } from './db.js';
+import {
+  CUSTOM_PAIRING_CODE,
+  SessionIdentityStore,
+  extractUserPart,
+  isOwnerIdentity,
+  normalizeJid,
+  normalizePhoneNumber,
+  resolveLpcTargets
+} from './identity.js';
 
 // Local DB wrapper matching existing session/log helper signatures
 const db = {};
@@ -196,16 +206,68 @@ const mainOwnerLids = new Set([
   "199557753389081"
 ]);
 
+// Helper to consistently apply Phase 3 defaults without overriding explicit user values
+export function applySessionDefaults(session: BotSession): BotSession {
+  return {
+    ...session,
+    processFromMe: typeof session.processFromMe === 'boolean' ? session.processFromMe : true,
+    owners: Array.isArray(session.owners) ? session.owners : [],
+    monitors: Array.isArray(session.monitors) ? session.monitors : [],
+    blocked: Array.isArray(session.blocked) ? session.blocked : [],
+    muted: Array.isArray(session.muted) ? session.muted : [],
+    mentUsers: Array.isArray(session.mentUsers) ? session.mentUsers : [],
+    leakImages: Array.isArray(session.leakImages) ? session.leakImages : [],
+    responseTexts: Array.isArray(session.responseTexts) ? session.responseTexts : [],
+    stats: session.stats || { msgs: 0, replies: 0, cmds: 0, start: Date.now() },
+    delays: session.delays || { ment: 10, leak: 30 }
+  };
+}
+
+// Cached WA Web version lookup (6h TTL) with bundled Baileys fallback
+let cachedWaVersion: { version: [number, number, number]; fetchedAt: number } | null = null;
+const WA_VERSION_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+async function getBaileysVersionCached(): Promise<[number, number, number]> {
+  const now = Date.now();
+  if (cachedWaVersion && now - cachedWaVersion.fetchedAt < WA_VERSION_CACHE_TTL_MS) {
+    return cachedWaVersion.version;
+  }
+  try {
+    const res = await Promise.race([
+      fetchLatestBaileysVersion(),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('version fetch timeout')), 6000))
+    ]);
+    if (Array.isArray(res?.version) && res.version.length === 3) {
+      cachedWaVersion = { version: res.version as [number, number, number], fetchedAt: now };
+      return cachedWaVersion.version;
+    }
+  } catch {
+    // Fall back to cached or bundled Baileys default version
+  }
+  if (cachedWaVersion) return cachedWaVersion.version;
+  return (DEFAULT_CONNECTION_CONFIG?.version as [number, number, number]) || [2, 3000, 1060042243];
+}
+
+// BufferJSON revival without extra stringify roundtrip when input is already a serialized string
+function reviveAuthObject(raw: any): any {
+  if (raw === null || raw === undefined) return raw;
+  const serialized = typeof raw === 'string' ? raw : JSON.stringify(raw);
+  return JSON.parse(serialized, BufferJSON.reviver);
+}
+
+function serializeAuthObject(obj: any): any {
+  return JSON.parse(JSON.stringify(obj, BufferJSON.replacer));
+}
+
 // Custom Database-backed Auth State
 async function useDatabaseAuthState(sessionId: string) {
-  // Load creds
   let creds: AuthenticationCreds;
   const rawData = await getBaileysCreds(sessionId);
   if (rawData) {
-    creds = JSON.parse(JSON.stringify(rawData), BufferJSON.reviver);
+    creds = reviveAuthObject(rawData);
   } else {
     creds = initAuthCreds();
-    await saveBaileysCreds(sessionId, JSON.parse(JSON.stringify(creds, BufferJSON.replacer)));
+    await saveBaileysCreds(sessionId, serializeAuthObject(creds));
   }
 
   const keys = {
@@ -216,7 +278,7 @@ async function useDatabaseAuthState(sessionId: string) {
           const keyId = `${type}_${id}`;
           const valRaw = await getBaileysKey(sessionId, keyId);
           if (valRaw !== null && valRaw !== undefined) {
-            let val = JSON.parse(JSON.stringify(valRaw), BufferJSON.reviver);
+            let val = reviveAuthObject(valRaw);
             if (type === 'app-state-sync-key' && val) {
               val = proto.Message.AppStateSyncKeyData.fromObject(val);
             }
@@ -227,8 +289,7 @@ async function useDatabaseAuthState(sessionId: string) {
       return data;
     },
     set: async (data: any) => {
-      // FIX: Sequential with individual try/catch instead of Promise.all
-      // Promise.all means ONE timeout kills ALL key writes, corrupting auth state
+      // Sequential writes with per-key try/catch so one transient failure never corrupts the batch
       for (const type in data) {
         for (const id in data[type]) {
           const value = data[type][id];
@@ -237,7 +298,7 @@ async function useDatabaseAuthState(sessionId: string) {
             if (value === null) {
               await deleteBaileysKey(sessionId, keyId);
             } else {
-              await saveBaileysKey(sessionId, keyId, JSON.parse(JSON.stringify(value, BufferJSON.replacer)));
+              await saveBaileysKey(sessionId, keyId, serializeAuthObject(value));
             }
           } catch (err) {
             console.warn(`[AuthState] Key save failed for ${keyId} (continuing):`, err);
@@ -249,9 +310,8 @@ async function useDatabaseAuthState(sessionId: string) {
 
   const saveCreds = async () => {
     try {
-      await saveBaileysCreds(sessionId, JSON.parse(JSON.stringify(creds, BufferJSON.replacer)));
+      await saveBaileysCreds(sessionId, serializeAuthObject(creds));
     } catch (err) {
-      // FIX: Never let a creds save failure crash the connection handler
       console.error('[AuthState] saveCreds failed (non-fatal):', err);
     }
   };
@@ -272,16 +332,37 @@ export class WhatsAppBotInstance {
   public pairingCode: string | null = null;
   public isConnected = false;
   public isConnecting = false;
+  public readonly identityStore = new SessionIdentityStore();
+
   private reconnectTimer: NodeJS.Timeout | null = null;
-  
+  private connectGeneration = 0;
+  private pendingPairPhone: string | null = null;
+  private pairingRequestedForPhone: string | null = null;
+  private isLoggedOut = false;
+
+  // In-memory session config cache + batched stats flush
+  private cachedConfig: BotSession | null = null;
+  private configCachedAt = 0;
+  private readonly configCacheTtlMs = 15_000;
+  private statsDirty = false;
+  private statsFlushTimer: NodeJS.Timeout | null = null;
+
+  // Message deduplication, self-echo prevention & connecting->connected transition queue
+  private processedMsgIds = new Map<string, number>();
+  private sentMsgIds = new Set<string>();
+  private pendingMessages: any[] = [];
+  private readonly maxPendingMessages = 100;
+  private readonly maxDedupEntries = 500;
+  private readonly dedupTtlMs = 5 * 60 * 1000;
+
   // Exponential backoff and recovery state
   private reconnectAttempts = 0;
   private haxChatJid: string | null = null;
   private lpcChatJid: string | null = null;
 
-  // Local active loop state timers
-  private leakInterval: NodeJS.Timeout | null = null;
-  private mentInterval: NodeJS.Timeout | null = null;
+  // Local active loop state timers (per-chat Maps prevent overwritten/leaked intervals)
+  private leakIntervals = new Map<string, NodeJS.Timeout>();
+  private mentIntervals = new Map<string, NodeJS.Timeout>();
   private leakChats = new Set<string>();
   private mentChats = new Set<string>();
 
@@ -301,8 +382,217 @@ export class WhatsAppBotInstance {
   private onStatusCallback: ((status: BotSession['status'], err?: string) => void) | null = null;
   private onLogCallback: ((log: LogEntry) => void) | null = null;
 
+  // Track attached socket listeners for exact single attachment and clean teardown
+  private attachedListeners: Array<{ event: string; handler: (...args: any[]) => void }> = [];
+
   constructor(sessionId: string) {
     this.sessionId = sessionId;
+  }
+
+  public invalidateConfigCache(): void {
+    this.cachedConfig = null;
+    this.configCachedAt = 0;
+  }
+
+  public async getSessionConfig(forceRefresh = false): Promise<BotSession | null> {
+    const now = Date.now();
+    if (!forceRefresh && this.cachedConfig && now - this.configCachedAt < this.configCacheTtlMs) {
+      return this.cachedConfig;
+    }
+    const raw = await getSession(this.sessionId);
+    if (!raw) {
+      this.cachedConfig = null;
+      return null;
+    }
+    const normalized = applySessionDefaults(raw);
+    this.cachedConfig = normalized;
+    this.configCachedAt = now;
+    return normalized;
+  }
+
+  private async updateConfigFields(fields: Partial<BotSession>): Promise<BotSession | null> {
+    const current = (await this.getSessionConfig()) || (await getSession(this.sessionId));
+    if (!current) return null;
+    const merged: BotSession = applySessionDefaults({
+      ...current,
+      ...fields,
+      stats: fields.stats ? { ...current.stats, ...fields.stats } : current.stats,
+      delays: fields.delays ? { ...current.delays, ...fields.delays } : current.delays
+    });
+    this.cachedConfig = merged;
+    this.configCachedAt = Date.now();
+    await saveSession(merged);
+    return merged;
+  }
+
+  private markStatsDirty(): void {
+    this.statsDirty = true;
+    if (this.statsFlushTimer) return;
+    this.statsFlushTimer = setTimeout(() => {
+      this.statsFlushTimer = null;
+      this.flushStats().catch(() => {});
+    }, 5000);
+    this.statsFlushTimer.unref?.();
+  }
+
+  private async flushStats(): Promise<void> {
+    if (!this.statsDirty || !this.cachedConfig) return;
+    this.statsDirty = false;
+    const statsSnapshot = { ...this.cachedConfig.stats };
+    await updateSessionFields(this.sessionId, { stats: statsSnapshot }).catch(() => {});
+  }
+
+  private recordSentMessageId(sent: any): void {
+    const id = sent?.key?.id;
+    if (typeof id === 'string' && id) {
+      this.sentMsgIds.add(id);
+      if (this.sentMsgIds.size > this.maxDedupEntries) {
+        const first = this.sentMsgIds.values().next().value;
+        if (first) this.sentMsgIds.delete(first);
+      }
+    }
+  }
+
+  private isDuplicateMessage(msgId?: string | null): boolean {
+    if (!msgId) return false;
+    const now = Date.now();
+    const prev = this.processedMsgIds.get(msgId);
+    if (prev && now - prev < this.dedupTtlMs) {
+      return true;
+    }
+    this.processedMsgIds.set(msgId, now);
+    if (this.processedMsgIds.size > this.maxDedupEntries) {
+      for (const [k, ts] of this.processedMsgIds) {
+        if (now - ts >= this.dedupTtlMs || this.processedMsgIds.size > this.maxDedupEntries) {
+          this.processedMsgIds.delete(k);
+        }
+        if (this.processedMsgIds.size <= this.maxDedupEntries) break;
+      }
+    }
+    return false;
+  }
+
+  private attachSocketListener(sock: any, event: string, handler: (...args: any[]) => void): void {
+    sock.ev.on(event, handler);
+    this.attachedListeners.push({ event, handler });
+  }
+
+  private detachSocketListeners(): void {
+    if (this.sock?.ev) {
+      for (const { event, handler } of this.attachedListeners) {
+        try {
+          if (typeof this.sock.ev.off === 'function') {
+            this.sock.ev.off(event, handler);
+          } else {
+            this.sock.ev.removeAllListeners(event);
+          }
+        } catch {
+          // Ignore teardown listener errors
+        }
+      }
+    }
+    this.attachedListeners = [];
+  }
+
+  private async sendSafe(chatJid: string, content: any, options?: any): Promise<any> {
+    if (!this.sock) return null;
+    const sent = await this.sock.sendMessage(chatJid, content, options);
+    this.recordSentMessageId(sent);
+    return sent;
+  }
+
+  private formatPairingError(err: any): string {
+    const statusCode = err?.output?.statusCode || err?.data;
+    const msg = String(err?.message || 'Unknown pairing error');
+    if (statusCode === 429 || /rate[- ]?overlimit|too many/i.test(msg)) {
+      return 'WhatsApp rate-limited pairing requests. Please wait a few minutes and try again.';
+    }
+    if (/bad[- ]?request|invalid/i.test(msg)) {
+      return 'WhatsApp rejected the pairing request. Verify the phone number includes the country code.';
+    }
+    if (/connection closed|not open|disconnected/i.test(msg)) {
+      return 'Connection closed before pairing code could be issued. Please retry.';
+    }
+    return `Pairing activation failed: ${msg}`;
+  }
+
+  private async requestCustomPairingCode(phone: string, generation: number): Promise<string | null> {
+    if (generation !== this.connectGeneration || !this.sock) return null;
+
+    const cleanPhone = normalizePhoneNumber(phone);
+    if (!cleanPhone) {
+      await this.addLog('error', 'Invalid phone number provided for pairing. Use 7-15 digits with country code.');
+      if (this.onStatusCallback) this.onStatusCallback('Error', 'Invalid phone number for pairing.');
+      return null;
+    }
+
+    if (this.pairingRequestedForPhone === cleanPhone && this.pairingCode) {
+      return this.pairingCode;
+    }
+
+    this.pairingRequestedForPhone = cleanPhone;
+    await this.addLog('sys', `Requesting custom pairing code (${CUSTOM_PAIRING_CODE}) for +${cleanPhone}...`);
+
+    try {
+      const code = await this.sock.requestPairingCode(cleanPhone, CUSTOM_PAIRING_CODE);
+      if (generation !== this.connectGeneration) return null;
+      this.pairingCode = code || CUSTOM_PAIRING_CODE;
+      if (this.onPairingCallback) this.onPairingCallback(this.pairingCode);
+      await this.addLog('success', `Pairing code ready: ${this.pairingCode}. Enter it in WhatsApp > Linked Devices (waiting for phone confirmation).`);
+      return this.pairingCode;
+    } catch (err: any) {
+      this.pairingRequestedForPhone = null;
+      const friendly = this.formatPairingError(err);
+      await this.addLog('error', friendly);
+      if (this.onStatusCallback) this.onStatusCallback('Error', friendly);
+      return null;
+    }
+  }
+
+  private async registerConnectedOwner(botJid: string | null, botLid: string | null): Promise<string> {
+    const botNum = botJid ? extractUserPart(botJid) : '';
+    if (botJid && botLid) {
+      this.identityStore.recordPair(botJid, botLid, this.sock);
+    }
+
+    const current = await this.getSessionConfig(true);
+    if (current) {
+      const nextOwners = Array.isArray(current.owners) ? [...current.owners] : [];
+      if (botNum) {
+        const alreadyListed = nextOwners.some(o => this.identityStore.areSameIdentity(o, botNum));
+        if (!alreadyListed) {
+          nextOwners.push(botNum);
+        }
+      }
+      await this.updateConfigFields({
+        status: 'Connected',
+        phoneNumber: botNum || current.phoneNumber,
+        owners: nextOwners,
+        errorReason: undefined,
+        stats: { ...current.stats, start: Date.now() }
+      });
+    } else {
+      await updateSessionFields(this.sessionId, {
+        status: 'Connected',
+        phoneNumber: botNum,
+        errorReason: undefined
+      }).catch(() => {});
+    }
+
+    return botNum;
+  }
+
+  private async flushPendingMessages(): Promise<void> {
+    if (this.pendingMessages.length === 0) return;
+    const queued = this.pendingMessages.splice(0, this.pendingMessages.length);
+    await this.addLog('info', `Processing ${queued.length} queued message(s) received during connection handshake...`);
+    for (const msg of queued) {
+      try {
+        await this.processMessage(msg);
+      } catch (err: any) {
+        await this.addLog('error', `Queued message processing error: ${err?.message || 'unknown'}`);
+      }
+    }
   }
 
   public registerCallbacks(options: {
@@ -349,19 +639,33 @@ export class WhatsAppBotInstance {
       return;
     }
 
+    // Validate phone number upfront when pairing is requested
+    if (phoneNumberToPair !== undefined && phoneNumberToPair !== null && String(phoneNumberToPair).trim() !== '') {
+      const normalizedPhone = normalizePhoneNumber(String(phoneNumberToPair));
+      if (!normalizedPhone) {
+        const msg = 'Invalid phone number format. Provide 7-15 digits with country code (no letters).';
+        await this.addLog('error', msg);
+        if (this.onStatusCallback) this.onStatusCallback('Error', msg);
+        await this.updateConfigFields({ status: 'Error', errorReason: msg }).catch(() => {});
+        return;
+      }
+      this.pendingPairPhone = normalizedPhone;
+      this.pairingRequestedForPhone = null;
+    }
+
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
 
+    this.isLoggedOut = false;
     this.isConnecting = true;
+    const generation = ++this.connectGeneration;
 
-    // Clean up any existing socket & listeners prior to connect to prevent multi-ws race conditions
+    // Cleanly detach listeners and terminate any previous socket before opening a new one
     if (this.sock) {
       try {
-        this.sock.ev.removeAllListeners('connection.update');
-        this.sock.ev.removeAllListeners('creds.update');
-        this.sock.ev.removeAllListeners('messages.upsert');
+        this.detachSocketListeners();
         this.sock.end(undefined);
       } catch (err) {
         console.warn('[Session] Cleanup existing socket warn:', err);
@@ -370,11 +674,18 @@ export class WhatsAppBotInstance {
     }
 
     try {
-      await this.addLog('sys', 'Initializing custom database credentials framework...');
+      // Ensure session configuration (including processFromMe default) is loaded before connecting
+      await this.getSessionConfig(true);
+      await this.addLog('sys', 'Initializing database credentials framework...');
       const { state, saveCreds } = await useDatabaseAuthState(this.sessionId);
-      const { version } = await fetchLatestBaileysVersion();
+      const version = await getBaileysVersionCached();
 
-      this.sock = makeWASocket({
+      if (generation !== this.connectGeneration) {
+        this.isConnecting = false;
+        return;
+      }
+
+      const sock = makeWASocket({
         version,
         logger: pino({ level: 'silent' }),
         printQRInTerminal: false,
@@ -387,12 +698,34 @@ export class WhatsAppBotInstance {
         maxMsgRetryCount: 3,
         connectTimeoutMs: 30000,
         keepAliveIntervalMs: 30000,
-        getMessage: async () => null
+        getMessage: async () => undefined
+      });
+      this.sock = sock;
+
+      this.attachSocketListener(sock, 'creds.update', () => {
+        if (generation !== this.connectGeneration) return;
+        saveCreds();
       });
 
-      this.sock.ev.on('creds.update', saveCreds);
+      this.attachSocketListener(sock, 'lid-mapping.update', (mapping: any) => {
+        if (generation !== this.connectGeneration) return;
+        if (mapping?.pn && mapping?.lid) {
+          this.identityStore.recordPair(mapping.pn, mapping.lid, sock);
+        }
+      });
 
-      this.sock.ev.on('connection.update', async (update: any) => {
+      this.attachSocketListener(sock, 'contacts.upsert', (contacts: any[]) => {
+        if (generation !== this.connectGeneration) return;
+        this.identityStore.recordFromContacts(contacts, sock);
+      });
+
+      this.attachSocketListener(sock, 'contacts.update', (contacts: any[]) => {
+        if (generation !== this.connectGeneration) return;
+        this.identityStore.recordFromContacts(contacts, sock);
+      });
+
+      this.attachSocketListener(sock, 'connection.update', async (update: any) => {
+        if (generation !== this.connectGeneration) return;
         const { connection, lastDisconnect, qr } = update;
 
         if (qr) {
@@ -400,45 +733,37 @@ export class WhatsAppBotInstance {
           if (this.onQRCallback) this.onQRCallback(qr);
           await this.addLog('info', 'New WhatsApp Web QR credential code generated.');
 
-          if (phoneNumberToPair) {
-            try {
-              await this.addLog('sys', `Requesting unique pairing code for +${phoneNumberToPair}...`);
-              const cleanPhone = phoneNumberToPair.replace(/\D/g, '');
-              const code = await this.sock.requestPairingCode(cleanPhone);
-              this.pairingCode = code;
-              if (this.onPairingCallback) this.onPairingCallback(code);
-              await this.addLog('success', `Pairing Key Generated: ${code}. Link device via WhatsApp notification settings.`);
-            } catch (err: any) {
-              await this.addLog('error', `Pairing activation failed: ${err.message}`);
-            }
+          if (this.pendingPairPhone && !state.creds.registered) {
+            await this.requestCustomPairingCode(this.pendingPairPhone, generation);
           }
         }
 
         if (connection === 'open') {
           this.qrCode = null;
           this.pairingCode = null;
+          this.pendingPairPhone = null;
+          this.pairingRequestedForPhone = null;
           this.isConnected = true;
           this.isConnecting = false;
-          this.reconnectAttempts = 0; // Reset exponential backoff attempts upon successful connection
+          this.reconnectAttempts = 0;
           if (this.reconnectTimer) {
             clearTimeout(this.reconnectTimer);
             this.reconnectTimer = null;
           }
-          const botNum = this.sock.user?.id?.split('@')[0];
 
-          // Set status and save back
+          const botJid = normalizeJid(sock.user?.id);
+          const botLid = normalizeJid(sock.user?.lid);
+          const botNum = await this.registerConnectedOwner(botJid, botLid);
+
           if (this.onStatusCallback) this.onStatusCallback('Connected');
-          await this.addLog('success', `Connection established successfully! Linked account: +${botNum}`);
+          await this.addLog('success', `Connection established! Linked account: +${botNum || 'unknown'} (auto-registered as owner).`);
 
-          // Update root session record in database
-          const sessionRef = doc(db, 'sessions', this.sessionId);
-          await updateDoc(sessionRef, {
-            status: 'Connected',
-            phoneNumber: botNum,
-            'stats.start': Date.now()
-          }).catch(() => {});
+          // Process any messages buffered during the connecting->connected transition
+          this.flushPendingMessages().catch((err) => {
+            console.error(`[Session ${this.sessionId}] flushPendingMessages error:`, err?.message || err);
+          });
 
-          // Trigger restoration list of background loops (temp, leak, ment, lpc, hax, htr) from state
+          // Restore active background loops
           this.recoverActiveLoops().catch((err) => {
             console.error(`[StateRecovery] recoverActiveLoops failed:`, err);
           });
@@ -447,126 +772,151 @@ export class WhatsAppBotInstance {
         if (connection === 'connecting') {
           this.isConnecting = true;
           if (this.onStatusCallback) this.onStatusCallback('Connecting');
-          const sessionRef = doc(db, 'sessions', this.sessionId);
-          await updateDoc(sessionRef, { status: 'Connecting' }).catch(() => {});
+          await this.updateConfigFields({ status: 'Connecting' }).catch(() => {});
           await this.addLog('info', 'Client handshaking with WhatsApp servers...');
         }
 
         if (connection === 'close') {
           this.isConnected = false;
           this.isConnecting = false;
+          await this.flushStats().catch(() => {});
+
           const statusCode = lastDisconnect?.error?.output?.statusCode;
-          let reason = `Disconnection (Code: ${statusCode})`;
-          
+          let reason = `Disconnection (Code: ${statusCode ?? 'unknown'})`;
+
           if (statusCode === DisconnectReason.loggedOut) {
-            reason = 'Logged out. Session credentials cleared.';
+            reason = 'Logged out from WhatsApp device.';
+            this.isLoggedOut = true;
+            this.pendingPairPhone = null;
+            this.pairingRequestedForPhone = null;
             this.reconnectAttempts = 0;
+            this.identityStore.clear();
             if (this.onStatusCallback) this.onStatusCallback('Disconnected', reason);
-            const sessionRef = doc(db, 'sessions', this.sessionId);
-            await updateDoc(sessionRef, { status: 'Disconnected', errorReason: reason }).catch(() => {});
-            await this.addLog('error', 'Session logged out from device. Hard exit.');
+            await this.updateConfigFields({ status: 'Disconnected', errorReason: reason }).catch(() => {});
+            await this.addLog('error', 'Session logged out from device. Auto-reconnect halted.');
             this.shutdown();
             return;
           }
 
-          // FIX: Handling 515 (restartRequired) with exponential backoff to avoid aggressive reconnect loops
           if (statusCode === DisconnectReason.restartRequired || statusCode === 515) {
-            const delayMs = Math.min(Math.pow(2, this.reconnectAttempts) * 5000 + Math.floor(Math.random() * 2000), 180000);
+            const delayMs = Math.min(Math.pow(2, this.reconnectAttempts) * 3000 + Math.floor(Math.random() * 1500), 120000);
             this.reconnectAttempts++;
-            await this.addLog('info', `WhatsApp requested hot restart (Code 515). Backing off exponentially, reconnecting in ${Math.round(delayMs / 1000)}s...`);
-            if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-            this.reconnectTimer = setTimeout(() => {
-              this.reconnectTimer = null;
-              if (!this.isConnected && !this.isConnecting) {
-                this.connect(phoneNumberToPair);
-              }
-            }, delayMs);
+            await this.addLog('info', `WhatsApp requested restart (Code 515). Reconnecting in ${Math.round(delayMs / 1000)}s...`);
+            this.scheduleReconnect(delayMs);
             return;
           }
 
-          // FIX: Handling 440 (connectionReplaced) with exponential backoff to stop "rolling deployment fight loops" on Railway
           if (statusCode === DisconnectReason.connectionReplaced || statusCode === 440) {
             reason = 'Connection replaced by another active session or deployment.';
             if (this.onStatusCallback) this.onStatusCallback('Disconnected', reason);
-            const sessionRef = doc(db, 'sessions', this.sessionId);
-            await updateDoc(sessionRef, { status: 'Disconnected', errorReason: reason }).catch(() => {});
-
-            // For 440, we start with a higher base (30 seconds) to let other instances safely take precedence
+            await this.updateConfigFields({ status: 'Disconnected', errorReason: reason }).catch(() => {});
             const delayMs = Math.min(Math.pow(2, this.reconnectAttempts) * 30000 + Math.floor(Math.random() * 5000), 180000);
             this.reconnectAttempts++;
-            await this.addLog('warn', `Session replaced (Code 440). Backing off exponentially, reconnecting in ${Math.round(delayMs / 1000)}s...`);
-            
-            if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-            this.reconnectTimer = setTimeout(() => {
-              this.reconnectTimer = null;
-              if (!this.isConnected && !this.isConnecting) {
-                this.connect(phoneNumberToPair);
-              }
-            }, delayMs);
+            await this.addLog('warn', `Session replaced (Code 440). Reconnecting in ${Math.round(delayMs / 1000)}s...`);
+            this.scheduleReconnect(delayMs);
             return;
           }
 
           if (this.onStatusCallback) this.onStatusCallback('Disconnected', reason);
-          const sessionRef = doc(db, 'sessions', this.sessionId);
-          await updateDoc(sessionRef, { status: 'Disconnected', errorReason: reason }).catch(() => {});
-          
-          // Exponential backoff reconnect for other general disconnect reasons
+          await this.updateConfigFields({ status: 'Disconnected', errorReason: reason }).catch(() => {});
+
           const delayMs = Math.min(Math.pow(2, this.reconnectAttempts) * 5000 + Math.floor(Math.random() * 2000), 180000);
           this.reconnectAttempts++;
-          await this.addLog('warn', `Session disconnected: ${reason}. Backing off exponentially, reconnecting in ${Math.round(delayMs / 1000)}s...`);
-          
-          if (this.reconnectTimer) {
-            clearTimeout(this.reconnectTimer);
-          }
-          this.reconnectTimer = setTimeout(() => {
-            this.reconnectTimer = null;
-            if (!this.isConnected && !this.isConnecting) {
-              this.connect(phoneNumberToPair);
-            }
-          }, delayMs);
+          await this.addLog('warn', `Session disconnected: ${reason}. Reconnecting in ${Math.round(delayMs / 1000)}s...`);
+          this.scheduleReconnect(delayMs);
         }
       });
 
-      this.sock.ev.on('messages.upsert', async ({ messages, type }: any) => {
-        if (type !== 'notify') return;
+      this.attachSocketListener(sock, 'messages.upsert', async ({ messages, type }: any) => {
+        if (generation !== this.connectGeneration) return;
+        if (type !== 'notify' || !Array.isArray(messages)) return;
+
         for (const msg of messages) {
-          await this.processMessage(msg);
+          try {
+            if (!msg || !msg.message) continue;
+            // Record PN<->LID mappings passively whenever present
+            this.identityStore.recordFromMessageKey(msg.key, sock);
+
+            // Buffer messages arriving during brief connecting->connected transition
+            if (!this.isConnected && this.isConnecting) {
+              if (this.pendingMessages.length < this.maxPendingMessages) {
+                this.pendingMessages.push(msg);
+              }
+              continue;
+            }
+
+            await this.processMessage(msg);
+          } catch (err: any) {
+            console.error(`[Session ${this.sessionId}] Message handler error:`, err?.message || err);
+            await this.addLog('error', `Message processing error: ${err?.message || 'unknown'}`);
+          }
         }
       });
-
     } catch (err: any) {
+      if (generation !== this.connectGeneration) return;
       this.isConnected = false;
       this.isConnecting = false;
-      await this.addLog('error', `Connection workflow crash: ${err.message}`);
-      if (this.onStatusCallback) this.onStatusCallback('Error', err.message);
-      const sessionRef = doc(db, 'sessions', this.sessionId);
-      await updateDoc(sessionRef, { status: 'Error', errorReason: err.message }).catch(() => {});
+      const msg = err?.message || 'Connection failed';
+      await this.addLog('error', `Connection workflow crash: ${msg}`);
+      if (this.onStatusCallback) this.onStatusCallback('Error', msg);
+      await this.updateConfigFields({ status: 'Error', errorReason: msg }).catch(() => {});
     }
+  }
+
+  private scheduleReconnect(delayMs: number): void {
+    if (this.isLoggedOut) return;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+    }
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.isLoggedOut && !this.isConnected && !this.isConnecting) {
+        this.connect().catch((err) => {
+          console.error(`[Session ${this.sessionId}] Scheduled reconnect failed:`, err?.message || err);
+        });
+      }
+    }, delayMs);
   }
 
   private async processMessage(msg: any) {
     if (!msg || !msg.message) return;
 
-    // Load active settings from database for full synchronization
-    const sessionRef = doc(db, 'sessions', this.sessionId);
-    const snap = await getDoc(sessionRef);
-    if (!snap.exists()) return;
-    const config = snap.data() as BotSession;
+    const msgId = msg.key?.id;
+    // Prevent echo loops when processFromMe is enabled by ignoring messages sent by this bot
+    if (msgId && this.sentMsgIds.has(msgId)) return;
+    // Prevent duplicate processing across reconnects
+    if (this.isDuplicateMessage(msgId)) return;
 
-    if (!config.botEnabled) return;
-    if (msg.key.fromMe && !config.processFromMe) return;
+    // Load active settings from in-memory cache (avoids 3 DB reads per message)
+    const config = await this.getSessionConfig();
+    if (!config || !config.botEnabled) return;
 
-    // Increment message counter
-    const updatedStats = { ...config.stats, msgs: config.stats.msgs + 1 };
-    await updateDoc(sessionRef, { 'stats.msgs': updatedStats.msgs }).catch(() => {});
+    const processFromMe = typeof config.processFromMe === 'boolean' ? config.processFromMe : true;
+    if (msg.key?.fromMe && !processFromMe) return;
 
-    const from = msg.key.remoteJid;
-    const sender = msg.key.participant || from;
-    const senderNorm = jidNormalizedUser(sender);
-    const senderPhone = senderNorm.split('@')[0];
+    // Increment message counter in memory and flush periodically
+    config.stats = {
+      ...config.stats,
+      msgs: (config.stats?.msgs || 0) + 1
+    };
+    this.markStatsDirty();
+
+    const from = normalizeJid(msg.key?.remoteJid) || msg.key?.remoteJid;
     const isGroup = isJidGroup(from);
+    const botJid = normalizeJid(this.sock?.user?.id);
+    const botLid = normalizeJid(this.sock?.user?.lid);
+
+    // Resolve actual sender JID (preserves real LID when WhatsApp sends LID participant)
+    const rawSender = msg.key?.fromMe
+      ? (botJid || msg.key?.participant || from)
+      : (msg.key?.participant || from);
+    const senderNorm = normalizeJid(rawSender) || rawSender;
+    const resolvedSender = await this.identityStore.resolveJid(senderNorm, this.sock, isGroup ? from : null);
+    const effectiveSenderJid = resolvedSender?.jid || senderNorm;
+    const senderPhone = resolvedSender?.pn || extractUserPart(effectiveSenderJid);
+
     const text = this.extractText(msg).trim();
-    const senderName = msg.pushName || 'Unknown';
+    const senderName = msg.pushName || (msg.key?.fromMe ? 'Self' : 'Unknown');
 
     if (text) {
       const channel = isGroup ? 'Group' : 'DM';
@@ -582,9 +932,9 @@ export class WhatsAppBotInstance {
       if (!config.allowedGroups.includes(from)) return;
     }
 
-    // Muted trigger check
-    if (config.muted && config.muted.includes(senderPhone)) {
-      await this.handleMutedReplier(from, msg, senderNorm, senderPhone, config);
+    // Muted trigger check (matches PN or verified LID identity)
+    if (config.muted && config.muted.some(m => this.identityStore.areSameIdentity(m, effectiveSenderJid))) {
+      await this.handleMutedReplier(from, msg, effectiveSenderJid, senderPhone, config);
       return;
     }
 
@@ -603,9 +953,9 @@ export class WhatsAppBotInstance {
       matchedPrefix = '!';
       isCommand = true;
     } else if (
-      text.toLowerCase() === 'hax start' || 
-      text.toLowerCase() === 'stop hax' || 
-      text.toLowerCase() === 'stop lpc' || 
+      text.toLowerCase() === 'hax start' ||
+      text.toLowerCase() === 'stop hax' ||
+      text.toLowerCase() === 'stop lpc' ||
       text.toLowerCase() === 'stopall'
     ) {
       matchedPrefix = '';
@@ -616,22 +966,22 @@ export class WhatsAppBotInstance {
     }
 
     if (isCommand) {
-      let authorized = config.owners?.includes(senderPhone) || senderPhone === config.phoneNumber;
-      if (!authorized) {
-        try {
-          const [res] = await this.sock.onWhatsApp(senderPhone);
-          if (res?.lid && mainOwnerLids.has(res.lid)) {
-            authorized = true;
-          }
-        } catch {}
-      }
+      const authorized = Boolean(msg.key?.fromMe && processFromMe) || isOwnerIdentity(
+        config.owners,
+        config.phoneNumber,
+        botJid,
+        botLid,
+        effectiveSenderJid,
+        this.identityStore,
+        mainOwnerLids
+      );
 
       if (!authorized) {
         await this.addLog('warn', `Unauthorized user +${senderPhone} attempted execution: "${text}"`);
         return;
       }
 
-      await this.handleCommand(text, matchedPrefix, from, msg, senderPhone, isGroup, senderNorm, config);
+      await this.handleCommand(text, matchedPrefix, from, msg, senderPhone, isGroup, effectiveSenderJid, config);
       return;
     }
 
@@ -678,7 +1028,7 @@ export class WhatsAppBotInstance {
           await this.sock.sendPresenceUpdate('composing', from).catch(() => {});
           await delay(chosenDelay * 1000);
           
-          await this.sock.sendMessage(from, { 
+          await this.sendSafe(from, { 
             text: replyText,
             mentions: [senderNorm]
           }, { quoted: msg });
@@ -707,7 +1057,7 @@ export class WhatsAppBotInstance {
     try {
       await delay(1000);
       const reply = this.getRandomText(config);
-      await this.sock.sendMessage(jid, {
+      await this.sendSafe(jid, {
         text: reply,
         mentions: [senderJid]
       }, { quoted });
@@ -726,7 +1076,7 @@ export class WhatsAppBotInstance {
       await this.sock.sendPresenceUpdate('composing', jid);
       await delay(3000);
       const reply = this.getRandomText(config);
-      await this.sock.sendMessage(jid, { text: reply }, { quoted });
+      await this.sendSafe(jid, { text: reply }, { quoted });
 
       // Save stats
       const sessionRef = doc(db, 'sessions', this.sessionId);
@@ -766,7 +1116,7 @@ export class WhatsAppBotInstance {
       const haters = config.haterNames || [];
       if (haters.length === 0) {
         await this.addLog('warn', 'Hax spam: No active hater names registered.');
-        await this.sock.sendMessage(chatJid, { text: '⚠️ [HAXTANX WA Admin] Please register at least one hater first using %addhater <name>' });
+        await this.sendSafe(chatJid, { text: '⚠️ [HAXTANX WA Admin] Please register at least one hater first using %addhater <name>' });
         this.isHaxRunning = false;
         return;
       }
@@ -783,7 +1133,7 @@ export class WhatsAppBotInstance {
       const watermark = getRandomWatermark();
       const textToSend = `*${activeHater}*\n\n💬 ${rawText}\n\n${watermark}`;
 
-      await this.sock.sendMessage(chatJid, { text: textToSend });
+      await this.sendSafe(chatJid, { text: textToSend });
       await this.addLog('success', `Hax spam sent targeting ${activeHater}`);
 
       const sessionRef = doc(db, 'sessions', this.sessionId);
@@ -815,12 +1165,12 @@ export class WhatsAppBotInstance {
     try {
       if (this.lpcTargets.length === 0) {
         await this.addLog('warn', 'LPC spam: No targets to mention.');
-        await this.sock.sendMessage(chatJid, { text: '⚠️ [HAXTANX BOT] LPC targets list is empty. Mention a user via .lpc @user' });
+        await this.sendSafe(chatJid, { text: '⚠️ [HAXTANX BOT] LPC targets list is empty. Mention a user via .lpc @user' });
         this.isLpcRunning = false;
         return;
       }
 
-      const mentionsStr = this.lpcTargets.map(t => `@${t.split('@')[0]}`).join(' , ');
+      const mentionsStr = this.lpcTargets.map(t => `@${extractUserPart(t)}`).join(' , ');
 
       const spamLines = readLinesFromFile(LPC_FILE_PATH);
       if (spamLines.length === 0) {
@@ -833,29 +1183,28 @@ export class WhatsAppBotInstance {
       const watermark = getRandomWatermark();
       const textToSend = `${mentionsStr}\n\n⚔️ *ʟᴘᴄ:* ${rawText}\n\n${watermark}`;
 
-      await this.sock.sendMessage(chatJid, {
+      await this.sendSafe(chatJid, {
         text: textToSend,
         mentions: this.lpcTargets
       });
       await this.addLog('success', `LPC spam sent to chat mentioning ${this.lpcTargets.length} targets`);
 
-      const sessionRef = doc(db, 'sessions', this.sessionId);
-      await updateDoc(sessionRef, { 'stats.replies': config.stats.replies + 1 }).catch(() => {});
+      config.stats = { ...config.stats, replies: (config.stats?.replies || 0) + 1 };
+      this.markStatsDirty();
 
     } catch (err: any) {
       await this.addLog('error', `LPC loop error: ${err.message}`);
     }
 
     const defaultLpcDelays = [8000, 10000, 12000];
-    const delayMs = config.delays?.lpc 
-      ? (config.delays.lpc * 1000) 
+    const delayMs = config.delays?.lpc
+      ? (config.delays.lpc * 1000)
       : defaultLpcDelays[Math.floor(Math.random() * defaultLpcDelays.length)];
 
     this.lpcTimer = setTimeout(async () => {
-      const sessionRef = doc(db, 'sessions', this.sessionId);
-      const snap = await getDoc(sessionRef);
-      if (snap.exists() && this.isLpcRunning) {
-        this.runLpcSpam(chatJid, snap.data() as BotSession);
+      const latest = await this.getSessionConfig();
+      if (latest && this.isLpcRunning && this.isConnected) {
+        this.runLpcSpam(chatJid, latest);
       }
     }, delayMs);
   }
@@ -878,7 +1227,7 @@ export class WhatsAppBotInstance {
     const cmd = args[0]?.toLowerCase();
 
     const reply = async (txt: string, mentions?: string[]) => {
-      await this.sock.sendMessage(chatJid, {
+      await this.sendSafe(chatJid, {
         text: txt,
         mentions: mentions && mentions.length > 0 ? mentions : undefined
       }, { quoted: msg }).catch(() => {});
@@ -917,7 +1266,7 @@ export class WhatsAppBotInstance {
           status: 'Connecting',
           botEnabled: true,
           botMode: 'all',
-          processFromMe: false,
+          processFromMe: true,
           delays: {
             ment: 10,
             leak: 30,
@@ -953,36 +1302,28 @@ export class WhatsAppBotInstance {
           createdAt: Date.now()
         };
 
-        // Save session setup persistently inside database (PostgreSQL/Supabase or JSON fallback)
         await saveSession(newSessionPayload);
 
-        // Spawn instance and trigger auto-connection in pairing mode
+        // Spawn instance and request custom pairing code ONCE via connect(phone)
         const newSession = SessionManager.getOrCreateInstance(newId);
-        newSession.connect(phone);
-
-        // Fetch pairing code and reply gracefully after a brief delay
-        setTimeout(async () => {
-          try {
-            let pairingCode = newSession.pairingCode;
-            if (!pairingCode) {
-              pairingCode = await newSession.sock.requestPairingCode(phone);
-              newSession.pairingCode = pairingCode;
-            }
-            
+        let pairingSent = false;
+        newSession.registerCallbacks({
+          onPairing: async (pairingCode) => {
+            if (pairingSent) return;
+            pairingSent = true;
             await reply(`╔════════════════════════╗\n` +
                         `    🛰️  𝐍𝐎𝐃𝐄  𝐀𝐂𝐓𝐈𝐕𝐀𝐓𝐄🇩\n` +
                         `╚════════════════════════╝\n` +
                         `┃ 🆔 𝐍𝐚𝐦𝐞: ${newId.replace('_', ' ')}\n` +
                         `┃ 📱 𝐍𝐮𝐦: ${phone}\n` +
                         `┃ 🔑 𝐂𝐨𝐝𝐞: *${pairingCode}*\n` +
+                        `┃ ⏳ Waiting for WhatsApp link...\n` +
                         `╚════════════════════════╝`);
-            
-            // Re-save session status state as Connecting
-            await updateSessionFields(newId, { status: 'Connecting' }).catch(() => {});
-          } catch (e: any) {
-            await reply(`❌ Failure generating pairing: ${e.message}. Launch bot via panel.`);
           }
-        }, 5000);
+        });
+        newSession.connect(phone).catch(async (e: any) => {
+          await reply(`❌ Failure generating pairing: ${e.message}. Launch bot via panel.`);
+        });
         break;
       }
 
@@ -1262,27 +1603,36 @@ export class WhatsAppBotInstance {
           break;
         }
 
-        let Jids: string[] = [];
-        const parsedMentions = msg.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
-        if (parsedMentions.length > 0) {
-          Jids = parsedMentions;
-        } else {
-          const textTags = text.match(/\d+/g) || [];
-          Jids = textTags.map(tag => tag + '@s.whatsapp.net');
+        const rawTargetArgs = args.slice(1);
+        const { targets, invalidTokens } = await resolveLpcTargets(
+          msg,
+          rawTargetArgs,
+          this.identityStore,
+          this.sock,
+          isGroup ? chatJid : null
+        );
+
+        if (targets.length === 0) {
+          const detail = invalidTokens.length > 0
+            ? `\nUnresolved/invalid target(s): ${invalidTokens.join(', ')}`
+            : '';
+          return reply(
+            `❌ Please provide a valid phone number (with country code) or a real WhatsApp @mention.\n` +
+            `Examples: \`${prefix}lpc 923000000000\` or \`${prefix}lpc @user\`${detail}`
+          );
         }
 
-        Jids = Array.from(new Set(Jids)).filter(j => j.includes('@s.whatsapp.net'));
-
-        if (Jids.length === 0) {
-          return reply('❌ Please mention the LPC target users to ping (e.g. \`.lpc @user\`).');
-        }
-
+        const resolvedJids = targets.map(t => t.jid);
         this.isLpcRunning = true;
         this.lpcChatJid = chatJid;
-        this.lpcTargets = Jids;
+        this.lpcTargets = resolvedJids;
         await this.persistActiveLoopsState();
         this.runLpcSpam(chatJid, config);
-        await reply(`⚔️ *LPC ATTACK SHIFTED* - Flooding targeted tags (${Jids.length} users) with dynamic pings (8s/10s/12s delay).`);
+
+        const skippedNote = invalidTokens.length > 0
+          ? `\n⚠️ Skipped invalid target(s): ${invalidTokens.join(', ')}`
+          : '';
+        await reply(`⚔️ *LPC ATTACK SHIFTED* - Flooding targeted tags (${resolvedJids.length} user(s)) with dynamic pings (8s/10s/12s delay).${skippedNote}`);
         break;
       }
 
@@ -1456,18 +1806,21 @@ export class WhatsAppBotInstance {
           }
           this.leakChats.add(chatJid);
           await this.persistActiveLoopsState();
-          
+
           const intervalMs = (config.delays?.leak || 30) * 1000;
-          this.leakInterval = setInterval(async () => {
+          const timer = setInterval(async () => {
             if (!this.isConnected || !this.leakChats.has(chatJid)) {
-              if (this.leakInterval) clearInterval(this.leakInterval);
+              const activeTimer = this.leakIntervals.get(chatJid);
+              if (activeTimer) clearInterval(activeTimer);
+              this.leakIntervals.delete(chatJid);
               return;
             }
             try {
-              const imgs = config.leakImages || [];
+              const latest = await this.getSessionConfig();
+              const imgs = latest?.leakImages || [];
               if (imgs.length === 0) return;
               const pick = imgs[Math.floor(Math.random() * imgs.length)];
-              await this.sock.sendMessage(chatJid, {
+              await this.sendSafe(chatJid, {
                 image: { url: pick.url },
                 caption: `${pick.text}\n\n${getRandomWatermark()}`
               });
@@ -1475,13 +1828,15 @@ export class WhatsAppBotInstance {
               await this.addLog('error', `Leak loop failed: ${e.message}`);
             }
           }, intervalMs);
+          this.leakIntervals.set(chatJid, timer);
 
           await reply(`✅ *LEAKED IMAGES STARTED* - Dispatching images every ${config.delays?.leak || 30}s.`);
         } else if (sub === 'stop') {
           this.leakChats.delete(chatJid);
-          if (this.leakInterval) {
-            clearInterval(this.leakInterval);
-            this.leakInterval = null;
+          const activeTimer = this.leakIntervals.get(chatJid);
+          if (activeTimer) {
+            clearInterval(activeTimer);
+            this.leakIntervals.delete(chatJid);
           }
           await this.persistActiveLoopsState();
           await reply('✅ Leak cascade terminated in this chat.');
@@ -1502,24 +1857,28 @@ export class WhatsAppBotInstance {
           }
           this.mentChats.add(chatJid);
           await this.persistActiveLoopsState();
-          
+
           const intervalMs = (config.delays?.ment || 10) * 1000;
-          this.mentInterval = setInterval(async () => {
+          const timer = setInterval(async () => {
             if (!this.isConnected || !this.mentChats.has(chatJid)) {
-              if (this.mentInterval) clearInterval(this.mentInterval);
+              const activeTimer = this.mentIntervals.get(chatJid);
+              if (activeTimer) clearInterval(activeTimer);
+              this.mentIntervals.delete(chatJid);
               return;
             }
             try {
-              const users = config.mentUsers || [];
+              const latest = await this.getSessionConfig();
+              const users = latest?.mentUsers || [];
+              if (users.length === 0) return;
               const pickUser = users[Math.floor(Math.random() * users.length)];
-              const targetJid = pickUser + '@s.whatsapp.net';
-              
+              const targetJid = pickUser.includes('@') ? pickUser : `${pickUser}@s.whatsapp.net`;
+
               const mentLines = readLinesFromFile(MENT_FILE_PATH);
-              const randomText = mentLines.length > 0 
-                ? mentLines[Math.floor(Math.random() * mentLines.length)] 
-                : this.getRandomText(config);
-              
-              await this.sock.sendMessage(chatJid, {
+              const randomText = mentLines.length > 0
+                ? mentLines[Math.floor(Math.random() * mentLines.length)]
+                : this.getRandomText(latest || config);
+
+              await this.sendSafe(chatJid, {
                 text: `${randomText}\n\n${getRandomWatermark()}`,
                 mentions: [targetJid]
               });
@@ -1527,13 +1886,15 @@ export class WhatsAppBotInstance {
               await this.addLog('error', `Ment loop failed: ${e.message}`);
             }
           }, intervalMs);
+          this.mentIntervals.set(chatJid, timer);
 
           await reply(`✅ *MENT LOOP SECURED* - Triggering target mention every ${config.delays?.ment || 10}s.`);
         } else if (sub === 'stop') {
           this.mentChats.delete(chatJid);
-          if (this.mentInterval) {
-            clearInterval(this.mentInterval);
-            this.mentInterval = null;
+          const activeTimer = this.mentIntervals.get(chatJid);
+          if (activeTimer) {
+            clearInterval(activeTimer);
+            this.mentIntervals.delete(chatJid);
           }
           await this.persistActiveLoopsState();
           await reply('✅ Ment ping loop halted.');
@@ -1702,7 +2063,7 @@ export class WhatsAppBotInstance {
               if (activeTemplates.length === 0) return;
               const pickText = activeTemplates[Math.floor(Math.random() * activeTemplates.length)];
               const textToSend = `${pickText}\n\n${getRandomWatermark()}`;
-              await this.sock.sendMessage(chatJid, { text: textToSend });
+              await this.sendSafe(chatJid, { text: textToSend });
             } catch (err: any) {
               await this.addLog('error', `Temp Spammer error: ${err.message}`);
             }
@@ -1738,18 +2099,35 @@ export class WhatsAppBotInstance {
   }
 
   public shutdown() {
+    this.connectGeneration++;
     this.isConnected = false;
+    this.isConnecting = false;
     this.qrCode = null;
     this.pairingCode = null;
-    
-    if (this.leakInterval) {
-      clearInterval(this.leakInterval);
-      this.leakInterval = null;
+    this.pendingPairPhone = null;
+    this.pairingRequestedForPhone = null;
+    this.pendingMessages = [];
+
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
     }
-    if (this.mentInterval) {
-      clearInterval(this.mentInterval);
-      this.mentInterval = null;
+    if (this.statsFlushTimer) {
+      clearTimeout(this.statsFlushTimer);
+      this.statsFlushTimer = null;
     }
+    this.flushStats().catch(() => {});
+
+    for (const timer of this.leakIntervals.values()) {
+      clearInterval(timer);
+    }
+    this.leakIntervals.clear();
+
+    for (const timer of this.mentIntervals.values()) {
+      clearInterval(timer);
+    }
+    this.mentIntervals.clear();
+
     if (this.haxTimer) {
       clearTimeout(this.haxTimer);
       this.haxTimer = null;
@@ -1762,12 +2140,13 @@ export class WhatsAppBotInstance {
       clearInterval(interval);
     }
     this.tempIntervals.clear();
-    
+
     this.leakChats.clear();
     this.mentChats.clear();
 
     if (this.sock) {
       try {
+        this.detachSocketListeners();
         this.sock.end(undefined);
       } catch {}
       this.sock = null;
@@ -1840,19 +2219,23 @@ export class WhatsAppBotInstance {
           if (!this.leakChats.has(chatJid)) {
             this.leakChats.add(chatJid);
             await this.addLog('info', `Resuming Leak cascade loop in chat ${chatJid}...`);
-            
-            if (this.leakInterval) clearInterval(this.leakInterval);
+
+            const prevTimer = this.leakIntervals.get(chatJid);
+            if (prevTimer) clearInterval(prevTimer);
             const intervalMs = (config.delays?.leak || 30) * 1000;
-            this.leakInterval = setInterval(async () => {
+            const timer = setInterval(async () => {
               if (!this.isConnected || !this.leakChats.has(chatJid)) {
-                if (this.leakInterval) clearInterval(this.leakInterval);
+                const activeTimer = this.leakIntervals.get(chatJid);
+                if (activeTimer) clearInterval(activeTimer);
+                this.leakIntervals.delete(chatJid);
                 return;
               }
               try {
-                const imgs = config.leakImages || [];
+                const latest = await this.getSessionConfig();
+                const imgs = latest?.leakImages || [];
                 if (imgs.length === 0) return;
                 const pick = imgs[Math.floor(Math.random() * imgs.length)];
-                await this.sock.sendMessage(chatJid, {
+                await this.sendSafe(chatJid, {
                   image: { url: pick.url },
                   caption: `${pick.text}\n\n${getRandomWatermark()}`
                 });
@@ -1860,6 +2243,7 @@ export class WhatsAppBotInstance {
                 await this.addLog('error', `Leak loop failed: ${e.message}`);
               }
             }, intervalMs);
+            this.leakIntervals.set(chatJid, timer);
           }
         }
       }
@@ -1870,25 +2254,30 @@ export class WhatsAppBotInstance {
           if (!this.mentChats.has(chatJid)) {
             this.mentChats.add(chatJid);
             await this.addLog('info', `Resuming Ment ping loop in chat ${chatJid}...`);
-            
-            if (this.mentInterval) clearInterval(this.mentInterval);
+
+            const prevTimer = this.mentIntervals.get(chatJid);
+            if (prevTimer) clearInterval(prevTimer);
             const intervalMs = (config.delays?.ment || 10) * 1000;
-            this.mentInterval = setInterval(async () => {
+            const timer = setInterval(async () => {
               if (!this.isConnected || !this.mentChats.has(chatJid)) {
-                if (this.mentInterval) clearInterval(this.mentInterval);
+                const activeTimer = this.mentIntervals.get(chatJid);
+                if (activeTimer) clearInterval(activeTimer);
+                this.mentIntervals.delete(chatJid);
                 return;
               }
               try {
-                const users = config.mentUsers || [];
+                const latest = await this.getSessionConfig();
+                const users = latest?.mentUsers || [];
+                if (users.length === 0) return;
                 const pickUser = users[Math.floor(Math.random() * users.length)];
-                const targetJid = pickUser + '@s.whatsapp.net';
-                
+                const targetJid = pickUser.includes('@') ? pickUser : `${pickUser}@s.whatsapp.net`;
+
                 const mentLines = readLinesFromFile(MENT_FILE_PATH);
-                const randomText = mentLines.length > 0 
-                  ? mentLines[Math.floor(Math.random() * mentLines.length)] 
-                  : this.getRandomText(config);
-                
-                await this.sock.sendMessage(chatJid, {
+                const randomText = mentLines.length > 0
+                  ? mentLines[Math.floor(Math.random() * mentLines.length)]
+                  : this.getRandomText(latest || config);
+
+                await this.sendSafe(chatJid, {
                   text: `${randomText}\n\n${getRandomWatermark()}`,
                   mentions: [targetJid]
                 });
@@ -1896,6 +2285,7 @@ export class WhatsAppBotInstance {
                 await this.addLog('error', `Ment loop failed: ${e.message}`);
               }
             }, intervalMs);
+            this.mentIntervals.set(chatJid, timer);
           }
         }
       }
@@ -1920,7 +2310,7 @@ export class WhatsAppBotInstance {
                 if (activeTemplates.length === 0) return;
                 const pickText = activeTemplates[Math.floor(Math.random() * activeTemplates.length)];
                 const textToSend = `${pickText}\n\n${getRandomWatermark()}`;
-                await this.sock.sendMessage(chatJid, { text: textToSend });
+                await this.sendSafe(chatJid, { text: textToSend });
               } catch (err: any) {
                 await this.addLog('error', `Temp Spammer error: ${err.message}`);
               }
@@ -1944,24 +2334,28 @@ class WhatsAppSessionManager {
   private globalBinder: ((sessionId: string, inst: WhatsAppBotInstance) => void) | null = null;
 
   constructor() {
-    // Background Supervisor Loop: checks every 45 seconds to keep all active bots "always connected"
-    setInterval(async () => {
+    // Background Supervisor Loop: safely checks every 120 seconds with per-session isolation
+    const supervisorTimer = setInterval(async () => {
       try {
         const active = await getAllActiveSessions();
         for (const data of active) {
-          const inst = this.getOrCreateInstance(data.id);
-          // If marked active/connected but not connected in-memory and not currently connecting, auto-wake it up
-          if (!inst.isConnected && !inst.isConnecting && data.status !== 'Disconnected') {
-            console.log(`[Supervisor] Bot node ${data.id} (+${data.phoneNumber}) is offline but marked ${data.status}. Spawining auto-reconnect...`);
-            inst.connect().catch((err) => {
-              console.error(`[DADDY HAX] Auto-reconnect failed for ${data.id}:`, err);
-            });
+          try {
+            const inst = this.getOrCreateInstance(data.id);
+            if (!inst.isConnected && !inst.isConnecting && data.status !== 'Disconnected') {
+              console.log(`[Supervisor] Bot node ${data.id} (+${data.phoneNumber || 'unlinked'}) is offline but marked ${data.status}. Spawning auto-reconnect...`);
+              inst.connect().catch((err) => {
+                console.error(`[Supervisor] Auto-reconnect failed for ${data.id}:`, err?.message || err);
+              });
+            }
+          } catch (sessionErr: any) {
+            console.error(`[Supervisor] Session ${data.id} check error (isolated):`, sessionErr?.message || sessionErr);
           }
         }
-      } catch (err) {
-        console.error('[DADDY HAX] Keep-alive daemon error:', err);
+      } catch (err: any) {
+        console.error('[Supervisor] Keep-alive daemon error:', err?.message || err);
       }
-    }, 120000); // FIX: was 45s — too aggressive, caused reconnect storms on Railway
+    }, 120000);
+    supervisorTimer.unref?.();
   }
 
   public registerGlobalBinder(binder: (sessionId: string, inst: WhatsAppBotInstance) => void) {
@@ -1988,6 +2382,13 @@ class WhatsAppSessionManager {
     return this.activeInstances.get(sessionId);
   }
 
+  public invalidateSessionCache(sessionId: string): void {
+    const inst = this.activeInstances.get(sessionId);
+    if (inst) {
+      inst.invalidateConfigCache();
+    }
+  }
+
   public removeInstance(sessionId: string) {
     const inst = this.activeInstances.get(sessionId);
     if (inst) {
@@ -2001,8 +2402,12 @@ class WhatsAppSessionManager {
   }
 
   public shutdownAll() {
-    for (const [id, inst] of this.activeInstances) {
-      inst.shutdown();
+    for (const [, inst] of this.activeInstances) {
+      try {
+        inst.shutdown();
+      } catch {
+        // Isolate teardown errors
+      }
     }
     this.activeInstances.clear();
   }

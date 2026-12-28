@@ -52,7 +52,8 @@ import {
   verifyWebSocketUpgrade
 } from './src/server/auth.js';
 
-import { SessionManager, WhatsAppBotInstance } from './src/server/sessionManager.js';
+import { SessionManager, WhatsAppBotInstance, applySessionDefaults } from './src/server/sessionManager.js';
+import { normalizePhoneNumber } from './src/server/identity.js';
 import type { AuthUser, BotSession } from './src/types.js';
 
 // Support both ESM (tsx development) and bundled CJS (node production) environments
@@ -324,12 +325,12 @@ app.post('/api/sessions/start', requireAuth, requireCsrf, async (req: Authentica
       res.status(400).json({ error: 'Invalid phoneNumberToPair format.' });
       return;
     }
-    const cleaned = rawPhone.replace(/\D/g, '');
-    if (cleaned.length < 7 || cleaned.length > 15) {
-      res.status(400).json({ error: 'Phone number must contain 7-15 digits with country code.' });
+    const normalized = normalizePhoneNumber(rawPhone);
+    if (!normalized) {
+      res.status(400).json({ error: 'Phone number must contain 7-15 valid digits with country code.' });
       return;
     }
-    phoneNumberToPair = cleaned;
+    phoneNumberToPair = normalized;
   }
 
   try {
@@ -435,7 +436,7 @@ app.get('/api/supabase/sessions', requireAuth, async (req: AuthenticatedRequest,
     if (user.isAdmin) {
       const requestedOwner = req.query.ownerId;
       if (requestedOwner === undefined) {
-        const sessions = await dbGetAllSessions();
+        const sessions = (await dbGetAllSessions()).map(applySessionDefaults);
         res.json({ success: true, sessions });
         return;
       }
@@ -444,13 +445,13 @@ app.get('/api/supabase/sessions', requireAuth, async (req: AuthenticatedRequest,
         res.status(400).json({ error: 'Invalid ownerId parameter.' });
         return;
       }
-      const sessions = await dbGetSessions(validOwnerId);
+      const sessions = (await dbGetSessions(validOwnerId)).map(applySessionDefaults);
       res.json({ success: true, sessions });
       return;
     }
 
     // Regular users are always strictly scoped to their verified session user ID
-    const sessions = await dbGetSessions(user.id);
+    const sessions = (await dbGetSessions(user.id)).map(applySessionDefaults);
     res.json({ success: true, sessions });
   } catch (err) {
     console.error('[REST] Get sessions error:', err instanceof Error ? err.message : 'unknown');
@@ -492,7 +493,7 @@ app.post('/api/supabase/sessions/create', requireAuth, requireCsrf, async (req: 
       status: 'Disconnected',
       botMode: sanitized.botMode || 'all',
       botEnabled: sanitized.botEnabled ?? true,
-      processFromMe: sanitized.processFromMe ?? false,
+      processFromMe: sanitized.processFromMe ?? true,
       delays: sanitized.delays || { ment: 10, leak: 30 },
       stats: { msgs: 0, replies: 0, cmds: 0, start: Date.now() },
       allowedGroups: sanitized.allowedGroups ?? null,
@@ -544,6 +545,7 @@ app.post('/api/supabase/sessions/update', requireAuth, requireCsrf, async (req: 
     }
 
     await dbUpdateSessionFields(sessionId, sanitizedFields);
+    SessionManager.invalidateSessionCache(sessionId);
     res.json({ success: true });
   } catch (err) {
     console.error('[REST] Update session error:', err instanceof Error ? err.message : 'unknown');

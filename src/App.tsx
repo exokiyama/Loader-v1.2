@@ -75,7 +75,7 @@ export default function App() {
         name: newBotName.trim(),
         botMode: 'all',
         botEnabled: true,
-        processFromMe: false,
+        processFromMe: true,
         delays: { ment: 10, leak: 30 },
         allowedGroups: null,
         responseTexts: ['Hello! I am currently busy.'],
