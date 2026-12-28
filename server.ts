@@ -16,8 +16,6 @@ import {
   saveSession as dbSaveSession,
   updateSessionFields as dbUpdateSessionFields,
   deleteSession as dbDeleteSession,
-  deleteBaileysCreds,
-  clearBaileysKeys,
   getLogs as dbGetLogs,
   clearLogs as dbClearLogs,
   getUser,
