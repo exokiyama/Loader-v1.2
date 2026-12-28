@@ -1460,6 +1460,44 @@ export class WhatsAppBotInstance {
     };
 
     switch (cmd) {
+      case 'wipe': {
+        // Wipe only this session's temporary templates and active temp loops.
+        // Other loop types, credentials, logs, stats, and other sessions remain untouched.
+        for (const timer of this.tempIntervals.values()) {
+          clearInterval(timer);
+        }
+        this.tempIntervals.clear();
+
+        const activeLoops = {
+          haxChats: this.isHaxRunning && this.haxChatJid ? [this.haxChatJid] : [],
+          lpcChats: [],
+          leakChats: Array.from(this.leakChats),
+          mentChats: Array.from(this.mentChats),
+          tempChats: []
+        };
+
+        const result = await updateSessionFields(this.sessionId, {
+          tempTexts: [],
+          activeLoops
+        }).catch(() => ({
+          ok: false,
+          skipped: false,
+          stale: false,
+          committed: false,
+          reason: 'db_error' as const
+        }));
+
+        this.invalidateConfigCache();
+
+        if (!result.ok || result.skipped || result.stale) {
+          await reply('⚠️ Temporary loops were stopped, but saved temporary data could not be cleared. Please retry %wipe.');
+          break;
+        }
+
+        await reply('✅ Session temporary data wiped. Active temp loops stopped. Credentials, logs, stats, and other sessions were left untouched.');
+        break;
+      }
+
       case 'ping':
         await reply('🏓 Pong! DADDY HAMZA LOADER IS ACTIVE AND RUNING PERFECTLY');
         break;
