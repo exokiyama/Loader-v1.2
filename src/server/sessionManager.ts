@@ -227,6 +227,7 @@ export function applySessionDefaults(session: BotSession): BotSession {
     mentUsers: Array.isArray(session.mentUsers) ? session.mentUsers : [],
     leakImages: Array.isArray(session.leakImages) ? session.leakImages : [],
     responseTexts: Array.isArray(session.responseTexts) ? session.responseTexts : [],
+    tempTexts: Array.isArray(session.tempTexts) ? session.tempTexts : [],
     stats: session.stats || { msgs: 0, replies: 0, cmds: 0, start: Date.now() },
     delays: session.delays || { ment: 10, leak: 30 }
   };
@@ -2333,7 +2334,8 @@ export class WhatsAppBotInstance {
               return;
             }
             try {
-              const activeTemplates = config.tempTexts || [];
+              const latestConfig = await this.getSessionConfig();
+              const activeTemplates = latestConfig?.tempTexts || [];
               if (activeTemplates.length === 0) return;
               const pickText = activeTemplates[Math.floor(Math.random() * activeTemplates.length)];
               const textToSend = `${pickText}\n\n${getRandomWatermark()}`;
@@ -2592,7 +2594,8 @@ export class WhatsAppBotInstance {
                 return;
               }
               try {
-                const activeTemplates = config.tempTexts || [];
+                const latestConfig = await this.getSessionConfig();
+                const activeTemplates = latestConfig?.tempTexts || [];
                 if (activeTemplates.length === 0) return;
                 const pickText = activeTemplates[Math.floor(Math.random() * activeTemplates.length)];
                 const textToSend = `${pickText}\n\n${getRandomWatermark()}`;
