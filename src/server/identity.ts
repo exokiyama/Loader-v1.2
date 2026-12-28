@@ -204,6 +204,49 @@ export function extractQuotedParticipant(msg: any): string | null {
  * Never shares state across sessions.
  * Uses Baileys `signalRepository.lidMapping` when available and caches verified mappings in memory.
  */
+function throwIfLpcLookupAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    const error = new Error('LPC identity lookup cancelled');
+    error.name = 'AbortError';
+    throw error;
+  }
+}
+
+/**
+ * Baileys lookup methods do not accept AbortSignal. Race their result against
+ * cancellation so the LPC pipeline stops immediately and late results are ignored.
+ */
+function awaitLpcLookup<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return operation;
+  throwIfLpcLookupAborted(signal);
+
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      signal.removeEventListener('abort', onAbort);
+      const error = new Error('LPC identity lookup cancelled');
+      error.name = 'AbortError';
+      reject(error);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    operation.then(
+      value => {
+        signal.removeEventListener('abort', onAbort);
+        if (signal.aborted) {
+          const error = new Error('LPC identity lookup cancelled');
+          error.name = 'AbortError';
+          reject(error);
+        } else {
+          resolve(value);
+        }
+      },
+      error => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      }
+    );
+  });
+}
+
 export class SessionIdentityStore {
   private pnToLid = new Map<string, string>(); // normalized pn digits -> normalized lid jid
   private lidToPn = new Map<string, string>(); // normalized lid digits -> normalized pn jid
@@ -365,8 +408,10 @@ export class SessionIdentityStore {
   public async resolveJid(
     rawJid: string,
     sock?: any,
-    groupJid?: string | null
+    groupJid?: string | null,
+    signal?: AbortSignal
   ): Promise<ResolvedIdentity | null> {
+    throwIfLpcLookupAborted(signal);
     const norm = normalizeJid(rawJid);
     if (!norm) return null;
 
@@ -377,12 +422,14 @@ export class SessionIdentityStore {
       let lidJid = this.pnToLid.get(pnDigits) || null;
       if (!lidJid && lidStore && typeof lidStore.getLIDForPN === 'function') {
         try {
-          const found = await lidStore.getLIDForPN(norm, { useUSync: false });
+          const found = await awaitLpcLookup(Promise.resolve(lidStore.getLIDForPN(norm, { useUSync: false })), signal);
+          throwIfLpcLookupAborted(signal);
           if (found && isLidJid(found)) {
             lidJid = normalizeJid(found);
             if (lidJid) this.recordPair(norm, lidJid);
           }
-        } catch {
+        } catch (error) {
+          throwIfLpcLookupAborted(signal);
           // Non-fatal
         }
       }
@@ -403,12 +450,14 @@ export class SessionIdentityStore {
 
       if (!pnJid && lidStore && typeof lidStore.getPNForLID === 'function') {
         try {
-          const found = await lidStore.getPNForLID(norm);
+          const found = await awaitLpcLookup(Promise.resolve(lidStore.getPNForLID(norm)), signal);
+          throwIfLpcLookupAborted(signal);
           if (found && isPnJid(found)) {
             pnJid = normalizeJid(found);
             if (pnJid) this.recordPair(pnJid, norm);
           }
-        } catch {
+        } catch (error) {
+          throwIfLpcLookupAborted(signal);
           // Non-fatal
         }
       }
@@ -416,10 +465,12 @@ export class SessionIdentityStore {
       // If still unknown and in a group, inspect group metadata participants for PN <-> LID pair
       if (!pnJid && groupJid && isJidGroup(groupJid) && sock && typeof sock.groupMetadata === 'function') {
         try {
-          const meta = await sock.groupMetadata(groupJid);
+          const meta = await awaitLpcLookup(Promise.resolve(sock.groupMetadata(groupJid)), signal);
+          throwIfLpcLookupAborted(signal);
           this.recordFromGroupParticipants(meta?.participants || [], sock);
           pnJid = this.lidToPn.get(lidDigits) || null;
-        } catch {
+        } catch (error) {
+          throwIfLpcLookupAborted(signal);
           // Non-fatal
         }
       }
@@ -445,7 +496,8 @@ export class SessionIdentityStore {
    * Explicitly distinguishes formatted-but-unverified numbers from WhatsApp-verified identities.
    * Returns `null` when the phone number format is invalid or WhatsApp explicitly returns `exists: false`.
    */
-  public async resolvePhoneNumber(rawPhone: string, sock?: any): Promise<ResolvedIdentity | null> {
+  public async resolvePhoneNumber(rawPhone: string, sock?: any, signal?: AbortSignal): Promise<ResolvedIdentity | null> {
+    throwIfLpcLookupAborted(signal);
     const cleanPhone = normalizePhoneNumber(rawPhone);
     if (!cleanPhone) return null;
 
@@ -459,7 +511,8 @@ export class SessionIdentityStore {
     if (sock && typeof sock.onWhatsApp === 'function') {
       liveLookupRan = true;
       try {
-        const lookup = await sock.onWhatsApp(cleanPhone);
+        const lookup = await awaitLpcLookup(Promise.resolve(sock.onWhatsApp(cleanPhone)), signal);
+        throwIfLpcLookupAborted(signal);
         if (!Array.isArray(lookup) || lookup.length === 0) {
           verificationStatus = 'unverified_empty_result';
         } else {
@@ -483,7 +536,8 @@ export class SessionIdentityStore {
             verificationStatus = 'unverified_empty_result';
           }
         }
-      } catch {
+      } catch (error) {
+        throwIfLpcLookupAborted(signal);
         verificationStatus = 'unverified_lookup_error';
       }
     }
@@ -491,14 +545,16 @@ export class SessionIdentityStore {
     const lidStore = sock?.signalRepository?.lidMapping;
     if (!lidJid && lidStore && typeof lidStore.getLIDForPN === 'function') {
       try {
-        const found = await lidStore.getLIDForPN(pnJid, { useUSync: false });
+        const found = await awaitLpcLookup(Promise.resolve(lidStore.getLIDForPN(pnJid, { useUSync: false })), signal);
+        throwIfLpcLookupAborted(signal);
         if (found && isLidJid(found)) {
           lidJid = normalizeJid(found);
           if (lidJid) {
             this.recordPair(pnJid, lidJid);
           }
         }
-      } catch {
+      } catch (error) {
+        throwIfLpcLookupAborted(signal);
         // Non-fatal
       }
     }
@@ -572,8 +628,10 @@ export async function resolveLpcTargets(
   rawArgs: string[],
   identityStore: SessionIdentityStore,
   sock?: any,
-  groupJid?: string | null
+  groupJid?: string | null,
+  signal?: AbortSignal
 ): Promise<{ targets: ResolvedIdentity[]; invalidTokens: string[]; unverifiedTargets: ResolvedIdentity[] }> {
+  throwIfLpcLookupAborted(signal);
   const targets: ResolvedIdentity[] = [];
   const invalidTokens: string[] = [];
   const seenJids = new Set<string>();
@@ -594,7 +652,9 @@ export async function resolveLpcTargets(
   // 1. Real WhatsApp mention metadata (supports both @s.whatsapp.net and @lid)
   const mentioned = extractMentionedJids(msg);
   for (const jid of mentioned) {
-    const resolved = await identityStore.resolveJid(jid, sock, groupJid);
+    throwIfLpcLookupAborted(signal);
+    const resolved = await identityStore.resolveJid(jid, sock, groupJid, signal);
+    throwIfLpcLookupAborted(signal);
     if (resolved) {
       pushUnique(resolved);
     } else {
@@ -606,9 +666,11 @@ export async function resolveLpcTargets(
   const nonMentionArgs = rawArgs.filter(arg => !arg.startsWith('@'));
   // Combine tokens like `+92 300 0000000` only if there are no letters
   for (const token of nonMentionArgs) {
+    throwIfLpcLookupAborted(signal);
     const cleanPhone = normalizePhoneNumber(token);
     if (cleanPhone) {
-      const resolved = await identityStore.resolvePhoneNumber(cleanPhone, sock);
+      const resolved = await identityStore.resolvePhoneNumber(cleanPhone, sock, signal);
+      throwIfLpcLookupAborted(signal);
       if (resolved) {
         pushUnique(resolved);
       } else {
@@ -623,11 +685,13 @@ export async function resolveLpcTargets(
   // If user typed `@something` with NO real mention metadata attached
   if (mentioned.length === 0) {
     for (const token of rawArgs) {
+      throwIfLpcLookupAborted(signal);
       if (token.startsWith('@')) {
         const maybePhone = normalizePhoneNumber(token.slice(1));
         if (maybePhone) {
           // Only allow `@92300...` when the caller literally supplied a valid numeric phone number
-          const resolved = await identityStore.resolvePhoneNumber(maybePhone, sock);
+          const resolved = await identityStore.resolvePhoneNumber(maybePhone, sock, signal);
+          throwIfLpcLookupAborted(signal);
           if (resolved) {
             pushUnique(resolved);
           } else {
