@@ -1269,55 +1269,6 @@ export class WhatsAppBotInstance {
     return texts[Math.floor(Math.random() * texts.length)];
   }
 
-  private async runHaxSpam(chatJid: string, config: BotSession) {
-    if (!this.isHaxRunning || !this.isConnected) {
-      return;
-    }
-
-    try {
-      const haters = config.haterNames || [];
-      if (haters.length === 0) {
-        await this.addLog('warn', 'Hax spam: No active hater names registered.');
-        await this.sendSafe(chatJid, { text: '⚠️ [HAXTANX WA Admin] Please register at least one hater first using %addhater <name>' });
-        this.isHaxRunning = false;
-        return;
-      }
-      const activeHater = haters[Math.floor(Math.random() * haters.length)];
-
-      const spamLines = readLinesFromFile(HATER_FILE_PATH);
-      if (spamLines.length === 0) {
-        await this.addLog('warn', 'Hax spam: hater.txt is empty.');
-        this.isHaxRunning = false;
-        return;
-      }
-      const rawText = spamLines[Math.floor(Math.random() * spamLines.length)];
-
-      const watermark = getRandomWatermark();
-      const textToSend = `*${activeHater}*\n\n💬 ${rawText}\n\n${watermark}`;
-
-      await this.sendSafe(chatJid, { text: textToSend });
-      await this.addLog('success', `Hax spam sent targeting ${activeHater}`);
-
-      const sessionRef = doc(db, 'sessions', this.sessionId);
-      await updateDoc(sessionRef, { 'stats.replies': config.stats.replies + 1 }).catch(() => {});
-
-    } catch (err: any) {
-      await this.addLog('error', `Hax loop error: ${err.message}`);
-    }
-
-    const defaultDelays = [9000, 12000, 15000];
-    const delayMs = config.delays?.hax 
-      ? (config.delays.hax * 1000) 
-      : defaultDelays[Math.floor(Math.random() * defaultDelays.length)];
-    
-    this.haxTimer = setTimeout(async () => {
-      const sessionRef = doc(db, 'sessions', this.sessionId);
-      const snap = await getDoc(sessionRef);
-      if (snap.exists() && this.isHaxRunning) {
-        this.runHaxSpam(chatJid, snap.data() as BotSession);
-      }
-    }, delayMs);
-  }
 
   private cancelActiveLpc(): boolean {
     if (this.lpcAbortController) {
