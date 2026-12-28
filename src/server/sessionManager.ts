@@ -1740,7 +1740,7 @@ export class WhatsAppBotInstance {
           await this.persistActiveLoopsState();
           await reply('✅ Legacy Hax loop state cleared.');
         } else {
-          await reply(`🚫 *Hax is disabled.* Usage: ` + '`hax stop`' + ` to clear any legacy loop state.`);
+          await reply('🚫 *Hax is disabled.* Use %hax stop to clear any legacy loop state.');
         }
         break;
       }
