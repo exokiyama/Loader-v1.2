@@ -33,6 +33,14 @@ export interface LogEntry {
   message: string;
 }
 
+export interface BotActiveLoops {
+  haxChats: string[];
+  lpcChats: string[];
+  leakChats: string[];
+  mentChats: string[];
+  tempChats: Array<string | { chatJid: string; texts: string[] }>;
+}
+
 export interface BotSession {
   id: string;
   ownerId: string;
@@ -60,6 +68,7 @@ export interface BotSession {
   htrEnabled?: boolean;
   htrTargets?: string[];
   tempTexts?: string[];
+  activeLoops?: BotActiveLoops;
   createdAt: number;
 }
 
