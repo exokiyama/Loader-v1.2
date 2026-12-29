@@ -81,6 +81,39 @@ function loadLocalDbFromDisk(): boolean {
       throw new Error('Local database root must be a JSON object');
     }
 
+    // Missing collections are allowed for additive migrations, but a present
+    // collection with the wrong shape must never be treated as an empty database.
+    // Doing so could overwrite recoverable user/session/auth data on the next write.
+    const collectionShapes: Array<[string, (value: unknown) => boolean]> = [
+      ['users', Array.isArray],
+      ['auth_sessions', isRecord],
+      ['bot_sessions', isRecord],
+      ['baileys_creds', isRecord],
+      ['baileys_keys', isRecord],
+      ['bot_logs', isRecord]
+    ];
+    for (const [key, isValid] of collectionShapes) {
+      if (Object.prototype.hasOwnProperty.call(parsed, key) && !isValid(parsed[key])) {
+        throw new Error(`Local database collection "${key}" has an invalid shape`);
+      }
+    }
+
+    if (Array.isArray(parsed.users) && !parsed.users.every((user: unknown) => isRecord(user))) {
+      throw new Error('Local database users collection contains an invalid record');
+    }
+    if (isRecord(parsed.auth_sessions) && !Object.values(parsed.auth_sessions).every(isRecord)) {
+      throw new Error('Local database auth_sessions collection contains an invalid record');
+    }
+    if (isRecord(parsed.bot_sessions) && !Object.values(parsed.bot_sessions).every(isRecord)) {
+      throw new Error('Local database bot_sessions collection contains an invalid record');
+    }
+    if (isRecord(parsed.baileys_keys) && !Object.values(parsed.baileys_keys).every(isRecord)) {
+      throw new Error('Local database baileys_keys collection contains an invalid record');
+    }
+    if (isRecord(parsed.bot_logs) && !Object.values(parsed.bot_logs).every(Array.isArray)) {
+      throw new Error('Local database bot_logs collection contains an invalid record');
+    }
+
     localDb = {
       users: Array.isArray(parsed.users) ? parsed.users : [],
       auth_sessions: isRecord(parsed.auth_sessions) ? parsed.auth_sessions : {},
