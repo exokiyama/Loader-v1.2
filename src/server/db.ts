@@ -410,27 +410,30 @@ export async function registerUser(
       return { id: newUserId, username: cleanedUsername, email: cleanedEmail, isAdmin };
     } catch (err: any) {
       console.error('[DB] registerUser failed:', err.code || err.message);
-      if (err.code === '23505') {
-        throw new Error('Username or Email already registered');
-      }
+      if (err.code === '23505') throw new Error('Username or Email already registered');
       throw new Error('Registration failed');
     }
-  } else {
-    const duplicate = localDb.users.find(
-      u => u.username.toLowerCase() === cleanedUsername.toLowerCase() || u.email.toLowerCase() === cleanedEmail
-    );
-    if (duplicate) throw new Error('Username or Email already registered');
-    localDb.users.push({
-      id: newUserId,
-      username: cleanedUsername,
-      email: cleanedEmail,
-      password_hash,
-      is_admin: isAdmin,
-      created_at: now
-    });
-    saveLocalDb();
-    return { id: newUserId, username: cleanedUsername, email: cleanedEmail, isAdmin };
   }
+
+  const duplicate = localDb.users.find(
+    u => u.username.toLowerCase() === cleanedUsername.toLowerCase() || u.email.toLowerCase() === cleanedEmail
+  );
+  if (duplicate) throw new Error('Username or Email already registered');
+
+  const newUser = {
+    id: newUserId,
+    username: cleanedUsername,
+    email: cleanedEmail,
+    password_hash,
+    is_admin: isAdmin,
+    created_at: now
+  };
+  localDb.users.push(newUser);
+  if (!saveLocalDb()) {
+    localDb.users.pop();
+    throw new Error('Failed to persist local user registration');
+  }
+  return { id: newUserId, username: cleanedUsername, email: cleanedEmail, isAdmin };
 }
 
 export async function updateUserPasswordHash(userId: string, passwordHash: string): Promise<void> {
@@ -439,12 +442,16 @@ export async function updateUserPasswordHash(userId: string, passwordHash: strin
       () => pgPool!.query('UPDATE users SET password_hash = $1 WHERE id = $2', [passwordHash, userId]),
       'updateUserPasswordHash'
     );
-  } else {
-    const user = localDb.users.find(u => u.id === userId);
-    if (user) {
-      user.password_hash = passwordHash;
-      saveLocalDb();
-    }
+    return;
+  }
+
+  const user = localDb.users.find(u => u.id === userId);
+  if (!user) return;
+  const previous = user.password_hash;
+  user.password_hash = passwordHash;
+  if (!saveLocalDb()) {
+    user.password_hash = previous;
+    throw new Error('Failed to persist local password update');
   }
 }
 
@@ -461,13 +468,19 @@ export async function setUserAdminAndPassword(
       ),
       'setUserAdminAndPassword'
     );
-  } else {
-    const user = localDb.users.find(u => u.id === userId);
-    if (user) {
-      user.password_hash = passwordHash;
-      user.is_admin = isAdmin;
-      saveLocalDb();
-    }
+    return;
+  }
+
+  const user = localDb.users.find(u => u.id === userId);
+  if (!user) return;
+  const previousHash = user.password_hash;
+  const previousAdmin = user.is_admin;
+  user.password_hash = passwordHash;
+  user.is_admin = isAdmin;
+  if (!saveLocalDb()) {
+    user.password_hash = previousHash;
+    user.is_admin = previousAdmin;
+    throw new Error('Failed to persist local admin/password update');
   }
 }
 
@@ -484,9 +497,15 @@ export async function createAuthSession(record: AuthSessionRecord): Promise<void
       ),
       'createAuthSession'
     );
-  } else {
-    localDb.auth_sessions[record.token_hash] = { ...record };
-    saveLocalDb();
+    return;
+  }
+
+  const previous = localDb.auth_sessions[record.token_hash];
+  localDb.auth_sessions[record.token_hash] = { ...record };
+  if (!saveLocalDb()) {
+    if (previous) localDb.auth_sessions[record.token_hash] = previous;
+    else delete localDb.auth_sessions[record.token_hash];
+    throw new Error('Failed to persist local auth session');
   }
 }
 
@@ -523,30 +542,34 @@ export async function deleteAuthSession(tokenHash: string): Promise<void> {
       () => pgPool!.query('DELETE FROM auth_sessions WHERE token_hash = $1', [tokenHash]),
       'deleteAuthSession'
     );
-  } else {
-    if (localDb.auth_sessions[tokenHash]) {
-      delete localDb.auth_sessions[tokenHash];
-      saveLocalDb();
-    }
+    return;
+  }
+
+  const previous = localDb.auth_sessions[tokenHash];
+  if (!previous) return;
+  delete localDb.auth_sessions[tokenHash];
+  if (!saveLocalDb()) {
+    localDb.auth_sessions[tokenHash] = previous;
+    throw new Error('Failed to persist local auth session deletion');
   }
 }
 
 export async function purgeExpiredAuthSessions(now = Date.now()): Promise<void> {
   if (pgPool) {
-    try {
-      await pgPool.query('DELETE FROM auth_sessions WHERE expires_at <= $1', [now]);
-    } catch (err) {
-      console.error('[DB] purgeExpiredAuthSessions failed:', err);
-    }
-  } else {
-    let changed = false;
-    for (const [key, session] of Object.entries(localDb.auth_sessions)) {
-      if (session.expires_at <= now) {
-        delete localDb.auth_sessions[key];
-        changed = true;
-      }
-    }
-    if (changed) saveLocalDb();
+    await withRetry(
+      () => pgPool!.query('DELETE FROM auth_sessions WHERE expires_at <= $1', [now]),
+      'purgeExpiredAuthSessions'
+    );
+    return;
+  }
+
+  const expired = Object.entries(localDb.auth_sessions)
+    .filter(([, session]) => session.expires_at <= now);
+  if (expired.length === 0) return;
+  for (const [key] of expired) delete localDb.auth_sessions[key];
+  if (!saveLocalDb()) {
+    for (const [key, session] of expired) localDb.auth_sessions[key] = session;
+    throw new Error('Failed to persist expired auth session cleanup');
   }
 }
 
@@ -874,8 +897,13 @@ export async function deleteSession(sessionId: string): Promise<boolean> {
         return false;
       }
     } else {
+      const previous = localDb.bot_sessions[sessionId];
       delete localDb.bot_sessions[sessionId];
-      return saveLocalDb();
+      if (!saveLocalDb()) {
+        if (previous !== undefined) localDb.bot_sessions[sessionId] = previous;
+        return false;
+      }
+      return true;
     }
   });
 }
@@ -1072,32 +1100,42 @@ export async function getLogs(sessionId: string, limitAmount = 50): Promise<LogE
 
 export async function addLog(sessionId: string, entry: LogEntry): Promise<void> {
   if (pgPool) {
-    try {
-      pgPool.query(
+    await withRetry(
+      () => pgPool!.query(
         'INSERT INTO bot_logs (id, session_id, level, message, timestamp) VALUES ($1, $2, $3, $4, $5)',
         [entry.id, sessionId, entry.level, entry.message, entry.timestamp]
-      ).catch(err => console.warn('[DB] addLog fire-and-forget failed:', err));
-    } catch {
-      // Silently ignore log write failures
-    }
-  } else {
-    if (!localDb.bot_logs[sessionId]) localDb.bot_logs[sessionId] = [];
-    const list = localDb.bot_logs[sessionId];
-    list.push(entry);
-    if (list.length > 100) localDb.bot_logs[sessionId] = list.slice(-100);
-    saveLocalDb();
+      ),
+      'addLog'
+    );
+    return;
+  }
+
+  const previous = localDb.bot_logs[sessionId] ? [...localDb.bot_logs[sessionId]] : undefined;
+  if (!localDb.bot_logs[sessionId]) localDb.bot_logs[sessionId] = [];
+  const list = localDb.bot_logs[sessionId];
+  list.push(entry);
+  if (list.length > 100) localDb.bot_logs[sessionId] = list.slice(-100);
+  if (!saveLocalDb()) {
+    if (previous) localDb.bot_logs[sessionId] = previous;
+    else delete localDb.bot_logs[sessionId];
+    throw new Error('Failed to persist local bot log');
   }
 }
 
 export async function clearLogs(sessionId: string): Promise<void> {
   if (pgPool) {
-    try {
-      await withRetry(() => pgPool!.query('DELETE FROM bot_logs WHERE session_id = $1', [sessionId]), 'clearLogs');
-    } catch (err) {
-      console.error('[DB] clearLogs failed:', err);
-    }
-  } else {
-    delete localDb.bot_logs[sessionId];
-    saveLocalDb();
+    await withRetry(
+      () => pgPool!.query('DELETE FROM bot_logs WHERE session_id = $1', [sessionId]),
+      'clearLogs'
+    );
+    return;
+  }
+
+  const previous = localDb.bot_logs[sessionId];
+  if (!previous) return;
+  delete localDb.bot_logs[sessionId];
+  if (!saveLocalDb()) {
+    localDb.bot_logs[sessionId] = previous;
+    throw new Error('Failed to persist local bot log cleanup');
   }
 }
