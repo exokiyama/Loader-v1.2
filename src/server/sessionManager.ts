@@ -304,14 +304,10 @@ async function useDatabaseAuthState(sessionId: string) {
         for (const id in data[type]) {
           const value = data[type][id];
           const keyId = `${type}_${id}`;
-          try {
-            if (value === null) {
-              await deleteBaileysKey(sessionId, keyId);
-            } else {
-              await saveBaileysKey(sessionId, keyId, serializeAuthObject(value));
-            }
-          } catch (err) {
-            console.warn(`[AuthState] Key save failed for ${keyId} (continuing):`, err);
+          if (value === null) {
+            await deleteBaileysKey(sessionId, keyId);
+          } else {
+            await saveBaileysKey(sessionId, keyId, serializeAuthObject(value));
           }
         }
       }
@@ -319,11 +315,7 @@ async function useDatabaseAuthState(sessionId: string) {
   };
 
   const saveCreds = async () => {
-    try {
-      await saveBaileysCreds(sessionId, serializeAuthObject(creds));
-    } catch (err) {
-      console.error('[AuthState] saveCreds failed (non-fatal):', err);
-    }
+    await saveBaileysCreds(sessionId, serializeAuthObject(creds));
   };
 
   return {
@@ -850,7 +842,11 @@ export class WhatsAppBotInstance {
 
       this.attachSocketListener(sock, 'creds.update', () => {
         if (generation !== this.connectGeneration) return;
-        saveCreds();
+        void saveCreds().catch(err => {
+          console.error(`[Session ${this.sessionId}] WhatsApp credentials could not be persisted:`, err);
+          void this.addLog('error', 'WhatsApp authentication credentials could not be saved. Check database availability before reconnecting.')
+            .catch(logErr => console.error('[AuthState] Failed to record credential persistence error:', logErr));
+        });
       });
 
       this.attachSocketListener(sock, 'lid-mapping.update', (mapping: any) => {
