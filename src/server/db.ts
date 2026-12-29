@@ -1134,16 +1134,3 @@ export async function clearLogs(sessionId: string): Promise<void> {
     throw new Error('Failed to persist local bot log cleanup');
   }
 }
-
-export async function clearLogs(sessionId: string): Promise<void> {
-  if (pgPool) {
-    try {
-      await withRetry(() => pgPool!.query('DELETE FROM bot_logs WHERE session_id = $1', [sessionId]), 'clearLogs');
-    } catch (err) {
-      console.error('[DB] clearLogs failed:', err);
-    }
-  } else {
-    delete localDb.bot_logs[sessionId];
-    saveLocalDb();
-  }
-}
