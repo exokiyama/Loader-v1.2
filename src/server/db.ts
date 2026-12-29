@@ -897,8 +897,13 @@ export async function deleteSession(sessionId: string): Promise<boolean> {
         return false;
       }
     } else {
+      const previous = localDb.bot_sessions[sessionId];
       delete localDb.bot_sessions[sessionId];
-      return saveLocalDb();
+      if (!saveLocalDb()) {
+        if (previous !== undefined) localDb.bot_sessions[sessionId] = previous;
+        return false;
+      }
+      return true;
     }
   });
 }
