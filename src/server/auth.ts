@@ -3,6 +3,7 @@ import type { IncomingMessage } from 'http';
 import type { Request, Response, NextFunction } from 'express';
 import {
   AuthSessionRecord,
+  DatabaseReadError,
   createAuthSession,
   deleteAuthSession,
   getAuthSession,
@@ -376,8 +377,12 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
       req.authSession = resolved.session;
       next();
     })
-    .catch(() => {
-      res.status(401).json({ error: 'Authentication required.' });
+    .catch((err) => {
+      if (err instanceof DatabaseReadError) {
+        res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+        return;
+      }
+      res.status(500).json({ error: 'Authentication service error.' });
     });
 }
 
@@ -420,7 +425,15 @@ export async function verifySessionOwnership(
   user: AuthUser,
   sessionId: string
 ): Promise<{ ok: true; session: BotSession; status?: never; error?: never } | { ok: false; session?: never; status: number; error: string }> {
-  const session = await dbGetSession(sessionId);
+  let session: BotSession | null;
+  try {
+    session = await dbGetSession(sessionId);
+  } catch (err) {
+    if (err instanceof DatabaseReadError) {
+      return { ok: false, status: 503, error: 'Database temporarily unavailable.' };
+    }
+    throw err;
+  }
   if (!session) {
     return { ok: false, status: 404, error: 'Session not found.' };
   }

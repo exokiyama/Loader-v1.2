@@ -6,6 +6,16 @@ import { BotSession, LogEntry } from '../types.js';
 
 const { Pool } = pg;
 
+export class DatabaseReadError extends Error {
+  readonly operation: string;
+
+  constructor(operation: string) {
+    super(`Database read failed: ${operation}`);
+    this.name = 'DatabaseReadError';
+    this.operation = operation;
+  }
+}
+
 export interface DbUserRecord {
   id: string;
   username: string;
@@ -356,7 +366,7 @@ export async function getUser(usernameOrEmail: string): Promise<DbUserRecord | n
       return null;
     } catch (err) {
       console.error('[DB] getUser failed:', err);
-      return null;
+      throw new DatabaseReadError('getUser');
     }
   } else {
     const found = localDb.users.find(
@@ -379,7 +389,7 @@ export async function getUserById(userId: string): Promise<DbUserRecord | null> 
       return null;
     } catch (err) {
       console.error('[DB] getUserById failed:', err);
-      return null;
+      throw new DatabaseReadError('getUserById');
     }
   } else {
     const found = localDb.users.find(u => u.id === userId);
@@ -529,7 +539,7 @@ export async function getAuthSession(tokenHash: string): Promise<AuthSessionReco
       return null;
     } catch (err) {
       console.error('[DB] getAuthSession failed:', err);
-      return null;
+      throw new DatabaseReadError('getAuthSession');
     }
   } else {
     return localDb.auth_sessions[tokenHash] || null;
@@ -587,7 +597,7 @@ export async function getSessions(ownerId: string): Promise<BotSession[]> {
       return res.rows.map(row => JSON.parse(row.payload) as BotSession);
     } catch (err) {
       console.error('[DB] getSessions failed:', err);
-      return [];
+      throw new DatabaseReadError('getSessions');
     }
   } else {
     return Object.values(localDb.bot_sessions).filter(s => s.ownerId === ownerId);
@@ -604,7 +614,7 @@ export async function getAllSessions(): Promise<BotSession[]> {
       return res.rows.map(row => JSON.parse(row.payload) as BotSession);
     } catch (err) {
       console.error('[DB] getAllSessions failed:', err);
-      return [];
+      throw new DatabaseReadError('getAllSessions');
     }
   } else {
     return Object.values(localDb.bot_sessions);
@@ -621,7 +631,7 @@ export async function getAllActiveSessions(): Promise<BotSession[]> {
       return res.rows.map(row => JSON.parse(row.payload) as BotSession);
     } catch (err) {
       console.error('[DB] getAllActiveSessions failed:', err);
-      return [];
+      throw new DatabaseReadError('getAllActiveSessions');
     }
   } else {
     return Object.values(localDb.bot_sessions).filter(s => s.status === 'Connected' || s.status === 'Connecting');
@@ -643,7 +653,7 @@ async function getSessionUnlocked(sessionId: string): Promise<BotSession | null>
       return null;
     } catch (err) {
       console.error('[DB] getSession failed:', err);
-      return null;
+      throw new DatabaseReadError('getSession');
     }
   } else {
     return localDb.bot_sessions[sessionId] || null;
@@ -1090,7 +1100,7 @@ export async function getLogs(sessionId: string, limitAmount = 50): Promise<LogE
       }));
     } catch (err) {
       console.error('[DB] getLogs failed:', err);
-      return [];
+      throw new DatabaseReadError('getLogs');
     }
   } else {
     const list = localDb.bot_logs[sessionId] || [];

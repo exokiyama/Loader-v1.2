@@ -9,6 +9,7 @@ import fs from 'fs';
 
 import {
   initDb,
+  DatabaseReadError,
   getSessions as dbGetSessions,
   getAllSessions as dbGetAllSessions,
   getAllActiveSessions,
@@ -283,7 +284,7 @@ async function handleLogin(req: Request, res: Response) {
     });
   } catch (err) {
     console.error('[AUTH] Login error:', err instanceof Error ? err.message : 'unknown');
-    res.status(500).json({ error: 'Authentication service error.' });
+    res.status(err instanceof DatabaseReadError ? 503 : 500).json({ error: err instanceof DatabaseReadError ? 'Authentication service temporarily unavailable.' : 'Authentication service error.' });
   }
 }
 
@@ -461,7 +462,7 @@ app.get('/api/supabase/sessions', requireAuth, async (req: AuthenticatedRequest,
     res.json({ success: true, sessions });
   } catch (err) {
     console.error('[REST] Get sessions error:', err instanceof Error ? err.message : 'unknown');
-    res.status(500).json({ error: 'Failed to retrieve sessions.' });
+    res.status(err instanceof DatabaseReadError ? 503 : 500).json({ error: err instanceof DatabaseReadError ? 'Database temporarily unavailable.' : 'Failed to retrieve sessions.' });
   }
 });
 
@@ -626,7 +627,7 @@ app.get('/api/supabase/sessions/:id/logs', requireAuth, async (req: Authenticate
     res.json({ success: true, logs });
   } catch (err) {
     console.error('[REST] Get logs error:', err instanceof Error ? err.message : 'unknown');
-    res.status(500).json({ error: 'Failed to load logs.' });
+    res.status(err instanceof DatabaseReadError ? 503 : 500).json({ error: err instanceof DatabaseReadError ? 'Database temporarily unavailable.' : 'Failed to load logs.' });
   }
 });
 
