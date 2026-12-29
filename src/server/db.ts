@@ -895,30 +895,32 @@ export async function getBaileysCreds(sessionId: string): Promise<any | null> {
       return null;
     } catch (err) {
       console.error('[DB] getBaileysCreds failed:', err);
-      return null;
+      throw err;
     }
-  } else {
-    return localDb.baileys_creds[sessionId] || null;
   }
+  return localDb.baileys_creds[sessionId] ?? null;
 }
 
 export async function saveBaileysCreds(sessionId: string, data: any): Promise<void> {
   if (pgPool) {
-    try {
-      await withRetry(
-        () => pgPool!.query(
-          `INSERT INTO baileys_creds (session_id, data) VALUES ($1, $2)
-           ON CONFLICT (session_id) DO UPDATE SET data = $2`,
-          [sessionId, JSON.stringify(data)]
-        ),
-        'saveBaileysCreds'
-      );
-    } catch (err) {
-      console.error('[DB] saveBaileysCreds failed (non-fatal):', err);
-    }
-  } else {
-    localDb.baileys_creds[sessionId] = data;
-    saveLocalDb();
+    await withRetry(
+      () => pgPool!.query(
+        `INSERT INTO baileys_creds (session_id, data) VALUES ($1, $2)
+         ON CONFLICT (session_id) DO UPDATE SET data = $2`,
+        [sessionId, JSON.stringify(data)]
+      ),
+      'saveBaileysCreds'
+    );
+    return;
+  }
+
+  const hadPrevious = Object.prototype.hasOwnProperty.call(localDb.baileys_creds, sessionId);
+  const previous = localDb.baileys_creds[sessionId];
+  localDb.baileys_creds[sessionId] = data;
+  if (!saveLocalDb()) {
+    if (hadPrevious) localDb.baileys_creds[sessionId] = previous;
+    else delete localDb.baileys_creds[sessionId];
+    throw new Error('Failed to persist local Baileys credentials');
   }
 }
 
@@ -926,18 +928,20 @@ export async function deleteBaileysCreds(sessionId: string): Promise<void> {
   if (pgPool) {
     try {
       await withRetry(() => pgPool!.query('DELETE FROM baileys_creds WHERE session_id = $1', [sessionId]), 'deleteBaileysCreds');
+      return;
     } catch (err) {
       console.error('[DB] deleteBaileysCreds failed:', err);
+      throw err;
     }
-  } else {
-    delete localDb.baileys_creds[sessionId];
-    saveLocalDb();
+  }
+
+  const previous = localDb.baileys_creds[sessionId];
+  delete localDb.baileys_creds[sessionId];
+  if (!saveLocalDb()) {
+    if (previous !== undefined) localDb.baileys_creds[sessionId] = previous;
+    throw new Error('Failed to persist local Baileys credential deletion');
   }
 }
-
-// ============================================
-// Baileys Keys Authentication Handlers
-// ============================================
 
 export async function getBaileysKey(sessionId: string, keyId: string): Promise<any | null> {
   if (pgPool) {
@@ -953,12 +957,12 @@ export async function getBaileysKey(sessionId: string, keyId: string): Promise<a
       return null;
     } catch (err) {
       console.error('[DB] getBaileysKey failed:', err);
-      return null;
+      throw err;
     }
-  } else {
-    const sessKeys = localDb.baileys_keys[sessionId];
-    return sessKeys ? (sessKeys[keyId] || null) : null;
   }
+
+  const sessKeys = localDb.baileys_keys[sessionId];
+  return sessKeys ? (sessKeys[keyId] ?? null) : null;
 }
 
 export async function saveBaileysKey(sessionId: string, keyId: string, val: any): Promise<void> {
@@ -972,13 +976,23 @@ export async function saveBaileysKey(sessionId: string, keyId: string, val: any)
         ),
         'saveBaileysKey'
       );
+      return;
     } catch (err) {
-      console.error(`[DB] saveBaileysKey failed for ${sessionId}/${keyId} (non-fatal):`, err);
+      console.error(`[DB] saveBaileysKey failed for ${sessionId}/${keyId}:`, err);
+      throw err;
     }
-  } else {
-    if (!localDb.baileys_keys[sessionId]) localDb.baileys_keys[sessionId] = {};
-    localDb.baileys_keys[sessionId][keyId] = val;
-    saveLocalDb();
+  }
+
+  const hadSession = Object.prototype.hasOwnProperty.call(localDb.baileys_keys, sessionId);
+  if (!hadSession) localDb.baileys_keys[sessionId] = {};
+  const hadKey = Object.prototype.hasOwnProperty.call(localDb.baileys_keys[sessionId], keyId);
+  const previous = localDb.baileys_keys[sessionId][keyId];
+  localDb.baileys_keys[sessionId][keyId] = val;
+  if (!saveLocalDb()) {
+    if (hadKey) localDb.baileys_keys[sessionId][keyId] = previous;
+    else delete localDb.baileys_keys[sessionId][keyId];
+    if (!hadSession && Object.keys(localDb.baileys_keys[sessionId]).length === 0) delete localDb.baileys_keys[sessionId];
+    throw new Error('Failed to persist local Baileys key');
   }
 }
 
@@ -989,13 +1003,20 @@ export async function deleteBaileysKey(sessionId: string, keyId: string): Promis
         () => pgPool!.query('DELETE FROM baileys_keys WHERE session_id = $1 AND key_id = $2', [sessionId, keyId]),
         'deleteBaileysKey'
       );
+      return;
     } catch (err) {
-      console.error('[DB] deleteBaileysKey failed (non-fatal):', err);
+      console.error(`[DB] deleteBaileysKey failed for ${sessionId}/${keyId}:`, err);
+      throw err;
     }
-  } else {
-    if (localDb.baileys_keys[sessionId]) {
-      delete localDb.baileys_keys[sessionId][keyId];
-      saveLocalDb();
+  }
+
+  const keys = localDb.baileys_keys[sessionId];
+  if (keys && Object.prototype.hasOwnProperty.call(keys, keyId)) {
+    const previous = keys[keyId];
+    delete keys[keyId];
+    if (!saveLocalDb()) {
+      keys[keyId] = previous;
+      throw new Error('Failed to persist local Baileys key deletion');
     }
   }
 }
@@ -1004,12 +1025,18 @@ export async function clearBaileysKeys(sessionId: string): Promise<void> {
   if (pgPool) {
     try {
       await withRetry(() => pgPool!.query('DELETE FROM baileys_keys WHERE session_id = $1', [sessionId]), 'clearBaileysKeys');
+      return;
     } catch (err) {
       console.error('[DB] clearBaileysKeys failed:', err);
+      throw err;
     }
-  } else {
-    delete localDb.baileys_keys[sessionId];
-    saveLocalDb();
+  }
+
+  const previous = localDb.baileys_keys[sessionId];
+  delete localDb.baileys_keys[sessionId];
+  if (!saveLocalDb()) {
+    if (previous !== undefined) localDb.baileys_keys[sessionId] = previous;
+    throw new Error('Failed to persist local Baileys key cleanup');
   }
 }
 

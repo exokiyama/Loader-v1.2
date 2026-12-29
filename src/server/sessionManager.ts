@@ -299,31 +299,27 @@ async function useDatabaseAuthState(sessionId: string) {
       return data;
     },
     set: async (data: any) => {
-      // Sequential writes with per-key try/catch so one transient failure never corrupts the batch
+      // Sequential writes stop on the first persistence error so callers can detect incomplete auth state.
       for (const type in data) {
         for (const id in data[type]) {
           const value = data[type][id];
           const keyId = `${type}_${id}`;
-          try {
-            if (value === null) {
-              await deleteBaileysKey(sessionId, keyId);
-            } else {
-              await saveBaileysKey(sessionId, keyId, serializeAuthObject(value));
-            }
-          } catch (err) {
-            console.warn(`[AuthState] Key save failed for ${keyId} (continuing):`, err);
+          if (value === null) {
+            await deleteBaileysKey(sessionId, keyId);
+          } else {
+            await saveBaileysKey(sessionId, keyId, serializeAuthObject(value));
           }
         }
       }
     }
   };
 
-  const saveCreds = async () => {
-    try {
-      await saveBaileysCreds(sessionId, serializeAuthObject(creds));
-    } catch (err) {
-      console.error('[AuthState] saveCreds failed (non-fatal):', err);
-    }
+  let credsSaveQueue: Promise<void> = Promise.resolve();
+  const saveCreds = () => {
+    const snapshot = serializeAuthObject(creds);
+    const write = credsSaveQueue.then(() => saveBaileysCreds(sessionId, snapshot));
+    credsSaveQueue = write.catch(() => {});
+    return write;
   };
 
   return {
@@ -850,7 +846,11 @@ export class WhatsAppBotInstance {
 
       this.attachSocketListener(sock, 'creds.update', () => {
         if (generation !== this.connectGeneration) return;
-        saveCreds();
+        void saveCreds().catch(err => {
+          console.error(`[Session ${this.sessionId}] WhatsApp credentials could not be persisted:`, err);
+          void this.addLog('error', 'WhatsApp authentication credentials could not be saved. Check database availability before reconnecting.')
+            .catch(logErr => console.error('[AuthState] Failed to record credential persistence error:', logErr));
+        });
       });
 
       this.attachSocketListener(sock, 'lid-mapping.update', (mapping: any) => {
