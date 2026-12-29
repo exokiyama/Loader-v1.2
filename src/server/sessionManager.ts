@@ -299,7 +299,7 @@ async function useDatabaseAuthState(sessionId: string) {
       return data;
     },
     set: async (data: any) => {
-      // Sequential writes with per-key try/catch so one transient failure never corrupts the batch
+      // Sequential writes stop on the first persistence error so callers can detect incomplete auth state.
       for (const type in data) {
         for (const id in data[type]) {
           const value = data[type][id];
