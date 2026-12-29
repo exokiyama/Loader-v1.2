@@ -187,11 +187,11 @@ export const ActiveSessionView: React.FC<ActiveSessionViewProps> = ({ session, o
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 py-8">
+    <div className="max-w-7xl mx-auto px-3 sm:px-4 py-5 sm:py-8">
       
       {/* 1. Header Back & Quick Configuration actions */}
-      <div className="flex flex-wrap items-center justify-between gap-4 mb-8 bg-[#141414] border border-[#262626] p-5 rounded-xl shadow-xl">
-        <div className="flex items-center gap-4">
+      <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-4 mb-6 sm:mb-8 bg-[#141414] border border-[#262626] p-4 sm:p-5 rounded-xl shadow-xl">
+        <div className="flex min-w-0 flex-wrap items-center gap-3 sm:gap-4">
           <div className="hidden sm:block w-12 h-12 rounded-xl overflow-hidden border border-emerald-400/25 shrink-0">
             <img src="/assets/branding/zoro-accent.webp" alt="Zoro branding accent" className="w-full h-full object-cover" />
           </div>
@@ -211,7 +211,7 @@ export const ActiveSessionView: React.FC<ActiveSessionViewProps> = ({ session, o
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap">
           {getStatusBadge()}
 
           {sessionStatus === 'Disconnected' || sessionStatus === 'Error' ? (
@@ -262,7 +262,7 @@ export const ActiveSessionView: React.FC<ActiveSessionViewProps> = ({ session, o
 
       {/* 2. QR Code Pairing Screen (When offline or connecting) */}
       {(sessionStatus === 'Connecting' || sessionStatus === 'Disconnected') && (
-        <div className="bg-[#141414] border border-[#262626] rounded-xl p-8 mb-8 text-center flex flex-col items-center max-w-3xl mx-auto shadow-2xl relative overflow-hidden">
+        <div className="bg-[#141414] border border-[#262626] rounded-xl p-4 sm:p-8 mb-6 sm:mb-8 text-center flex flex-col items-center max-w-3xl mx-auto shadow-2xl relative overflow-hidden">
           <div className="absolute top-0 left-0 w-48 h-48 bg-[#25D366]/5 rounded-full blur-3xl pointer-events-none" />
           
           <h3 className="text-base font-bold text-white mb-2 flex items-center justify-center gap-1.5 font-sans">
@@ -354,7 +354,7 @@ export const ActiveSessionView: React.FC<ActiveSessionViewProps> = ({ session, o
 
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-8 items-center w-full mt-2">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-8 items-center w-full mt-2">
               
               {/* Left Side: QR Display */}
               <div className="bg-[#0A0A0A] border border-[#262626] p-6 rounded-xl flex flex-col items-center h-full justify-between">
