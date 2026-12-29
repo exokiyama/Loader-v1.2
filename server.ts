@@ -396,7 +396,13 @@ app.post('/api/sessions/wipe', requireAuth, requireCsrf, async (req: Authenticat
 
     const currentLoops = access.session.activeLoops && typeof access.session.activeLoops === 'object'
       ? access.session.activeLoops
-      : {};
+      : {
+          haxChats: [],
+          lpcChats: [],
+          leakChats: [],
+          mentChats: [],
+          tempChats: []
+        };
     const updateResult = await dbUpdateSessionFields(sessionId, {
       tempTexts: [],
       activeLoops: { ...currentLoops, tempChats: [] }
