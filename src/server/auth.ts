@@ -3,6 +3,7 @@ import type { IncomingMessage } from 'http';
 import type { Request, Response, NextFunction } from 'express';
 import {
   AuthSessionRecord,
+  DatabaseReadError,
   createAuthSession,
   deleteAuthSession,
   getAuthSession,
@@ -376,8 +377,12 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
       req.authSession = resolved.session;
       next();
     })
-    .catch(() => {
-      res.status(401).json({ error: 'Authentication required.' });
+    .catch((err) => {
+      if (err instanceof DatabaseReadError) {
+        res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+        return;
+      }
+      res.status(500).json({ error: 'Authentication service error.' });
     });
 }
 
