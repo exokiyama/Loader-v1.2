@@ -425,7 +425,15 @@ export async function verifySessionOwnership(
   user: AuthUser,
   sessionId: string
 ): Promise<{ ok: true; session: BotSession; status?: never; error?: never } | { ok: false; session?: never; status: number; error: string }> {
-  const session = await dbGetSession(sessionId);
+  let session: BotSession | null;
+  try {
+    session = await dbGetSession(sessionId);
+  } catch (err) {
+    if (err instanceof DatabaseReadError) {
+      return { ok: false, status: 503, error: 'Database temporarily unavailable.' };
+    }
+    throw err;
+  }
   if (!session) {
     return { ok: false, status: 404, error: 'Session not found.' };
   }
