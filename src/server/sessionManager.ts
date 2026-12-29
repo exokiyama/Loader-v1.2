@@ -391,6 +391,9 @@ export class WhatsAppBotInstance {
   // Temp Spammer active state timers mapped by Chat Jid
   private tempIntervals = new Map<string, NodeJS.Timeout>();
 
+  // Alternate the local Zoro/Yuji artwork used by command responses.
+  private lastCommandImageIndex = -1;
+
   // Event Callbacks (primary WS callbacks + optional one-shot pairing listener for addbot)
   private onQRCallback: ((qr: string) => void) | null = null;
   private onPairingCallback: ((code: string) => void) | null = null;
@@ -1460,6 +1463,28 @@ export class WhatsAppBotInstance {
       }, { quoted: msg }).catch(() => {});
     };
 
+    const replyWithBrandingImage = async (caption: string, bodyText?: string) => {
+      const artwork = [
+        "public/assets/branding/zoro-accent.webp",
+        "public/assets/branding/yuji-accent.webp"
+      ];
+      const nextIndex = this.lastCommandImageIndex === 0 ? 1 : 0;
+      this.lastCommandImageIndex = nextIndex;
+      const imagePath = path.resolve(process.cwd(), artwork[nextIndex]);
+
+      try {
+        if (!fs.existsSync(imagePath)) throw new Error("Command artwork is unavailable");
+        const imageBuffer = fs.readFileSync(imagePath);
+        await this.sendSafe(chatJid, {
+          image: imageBuffer,
+          caption: caption.slice(0, 1024)
+        }, { quoted: msg });
+        if (bodyText) await reply(bodyText);
+      } catch (err) {
+        await reply([caption, bodyText].filter(Boolean).join("\n\n"));
+      }
+    };
+
     switch (cmd) {
       case 'wipe': {
         // Wipe only this session's temporary templates and active temp loops.
@@ -1499,9 +1524,13 @@ export class WhatsAppBotInstance {
         break;
       }
 
-      case 'ping':
-        await reply('🏓 Pong! DADDY HAMZA LOADER IS ACTIVE AND RUNING PERFECTLY');
+      case 'ping': {
+        const status = this.isConnected ? "ONLINE" : "OFFLINE";
+        await replyWithBrandingImage(
+          `🏓 𝗛𝗔𝗫𝗧𝗔𝗡𝗫 • 𝐏𝐈𝐍𝐆\nConnection: ${status}\nSession: ${config.name}`
+        );
         break;
+      }
 
       case 'addbot': {
         const botJid = normalizeJid(this.sock?.user?.id);
@@ -1658,7 +1687,40 @@ export class WhatsAppBotInstance {
           `◽ \`${activePrefix}nuke\` - Groups wipeout\n\n` +
           `💻 _DADDY HAMZA:_ t.me/haxtanx \n\n` +
           `${watermark}`;
-        await reply(helpText);
+        await replyWithBrandingImage(
+          "👑 𝗛𝗔𝗫𝗧𝗔𝗡𝗫 𝐋𝐎𝐀𝐃𝐄𝐑 • 𝐇𝐄𝐋𝐏",
+          helpText
+        );
+        break;
+      }
+
+      case 'menu': {
+        const activePrefix = config.prefix || '%';
+        const menuText =
+          `╭━━━〔 𝗛𝗔𝗫𝗧𝗔𝗡𝗫 〕━━━╮\n` +
+          `┃ 𝐋𝐎𝐀𝐃𝐄𝐑 𝐕𝟏.𝟐 • 𝐂𝐎𝐌𝐌𝐀𝐍𝐃 𝐌𝐄𝐍𝐔\n` +
+          `╰━━━━━━━━━━━━━━━━━━╯\n\n` +
+          `⚙️ 𝐂𝐎𝐍𝐓𝐑𝐎𝐋\n` +
+          `◦ ${activePrefix}help • Full command guide\n` +
+          `◦ ${activePrefix}ping • Connection status\n` +
+          `◦ ${activePrefix}stats • Session statistics\n` +
+          `◦ ${activePrefix}pre <char> • Change prefix\n\n` +
+          `👑 𝐎𝐖𝐍𝐄𝐑𝐒 & 𝐀𝐂𝐂𝐄𝐒𝐒\n` +
+          `◦ ${activePrefix}owners • View owners\n` +
+          `◦ ${activePrefix}addowner / ${activePrefix}removeowner • Manage owners\n` +
+          `◦ ${activePrefix}block / ${activePrefix}unblock • Manage blocked users\n\n` +
+          `🎯 𝐀𝐔𝐓𝐎 𝐑𝐄𝐏𝐋𝐘 & 𝐓𝐄𝐗𝐓\n` +
+          `◦ ${activePrefix}monitors • View monitor targets\n` +
+          `◦ ${activePrefix}addmtxt / ${activePrefix}rmmtxt • Manage monitor texts\n` +
+          `◦ ${activePrefix}add htr / ${activePrefix}rm htr • Manage HTR targets\n\n` +
+          `🖼️ 𝐆𝐑𝐎𝐔𝐏 & 𝐋𝐎𝐎𝐏𝐒\n` +
+          `◦ ${activePrefix}leak [start|stop] • Image loop\n` +
+          `◦ ${activePrefix}ment [start|stop] • Mention loop\n` +
+          `◦ ${activePrefix}temp [add|start|stop|clear] • Temp templates\n` +
+          `◦ ${activePrefix}lpc @user • Verified one-time mention\n` +
+          `◦ ${activePrefix}wipe • Clear this session's temp data\n\n` +
+          `Use ${activePrefix}help for the complete command guide.`;
+        await replyWithBrandingImage("👑 𝗛𝗔𝗫𝗧𝗔𝗡𝗫 • 𝐂𝐎𝐌𝐌𝐀𝐍𝐃 𝐌𝐄𝐍𝐔", menuText);
         break;
       }
 
@@ -1991,7 +2053,10 @@ export class WhatsAppBotInstance {
           `👑 Owners registered: ${config.owners?.length || 0}\n` +
           `🎨 Texts cached: ${config.responseTexts?.length || 0}\n` +
           `👿 Haters registered: ${config.haterNames?.length || 0}`;
-        await reply(textStats);
+        await replyWithBrandingImage(
+          `📊 𝗛𝗔𝗫𝗧𝗔𝗡𝗫 • 𝐒𝐄𝐒𝐒𝐈𝐎𝐍 𝐒𝐓𝐀𝐓𝐒\nSession: ${config.name}\nUptime: ${h}h ${m}m\nMessages: ${config.stats.msgs} • Replies: ${config.stats.replies}\nCommands: ${config.stats.cmds}`,
+          textStats
+        );
         break;
       }
 
@@ -2387,7 +2452,42 @@ export class WhatsAppBotInstance {
 
       default: {
         const activePrefix = config.prefix || '%';
-        await reply(`❌ Command not found. Try executing \`${activePrefix}help\` to see all options.`);
+        const knownCommands = [
+          'add','addbot','addhatxt','addhater','addmtxt','addmonitor','addowner','block',
+          'blocked','help','join','left','leave','leak','lpc','menu','ment','monitors',
+          'mute','nuke','owners','ping','pre','removeowner','removemonitor','rm','rmhatxt',
+          'rmhater','rmmtxt','rmtext','set','stats','stopall','temp','unblock','unmute','wipe'
+        ];
+        const distance = (a: string, b: string): number => {
+          const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+          for (let i = 1; i <= a.length; i++) {
+            let previous = row[0];
+            row[0] = i;
+            for (let j = 1; j <= b.length; j++) {
+              const saved = row[j];
+              row[j] = Math.min(
+                row[j] + 1,
+                row[j - 1] + 1,
+                previous + (a[i - 1] === b[j - 1] ? 0 : 1)
+              );
+              previous = saved;
+            }
+          }
+          return row[b.length];
+        };
+        const suggestion = knownCommands
+          .map(candidate => ({ candidate, score: distance(cmd || '', candidate) }))
+          .filter(item => item.score <= 2)
+          .sort((a, b) => a.score - b.score || a.candidate.localeCompare(b.candidate))[0]?.candidate;
+        const errorLines = [
+          '𝗛𝗔𝘅𝗧𝗮𝗻𝘅 • 𝐂𝐎𝐌𝐌𝐀𝐍𝐃 𝐄𝐑𝐑𝐎𝐑',
+          '✗ Unknown Command',
+          `You entered: ${text.trim()}`,
+          ...(suggestion ? [`Did you mean: ${activePrefix}${suggestion}?`] : []),
+          `Use ${activePrefix}help to see available commands.`
+        ];
+        await replyWithBrandingImage(errorLines.join("\n"));
+        break;
       }
     }
   }
