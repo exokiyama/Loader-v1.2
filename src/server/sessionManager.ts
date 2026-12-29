@@ -1481,7 +1481,7 @@ export class WhatsAppBotInstance {
         }, { quoted: msg });
         if (bodyText) await reply(bodyText);
       } catch (err) {
-        await reply([caption, bodyText].filter(Boolean).join("\\n\\n"));
+        await reply([caption, bodyText].filter(Boolean).join("\n\n"));
       }
     };
 
@@ -1527,7 +1527,7 @@ export class WhatsAppBotInstance {
       case 'ping': {
         const status = this.isConnected ? "ONLINE" : "OFFLINE";
         await replyWithBrandingImage(
-          `🏓 𝗛𝗔𝗫𝗧𝗔𝗡𝗫 • 𝐏𝐈𝐍𝐆\\nConnection: ${status}\\nSession: ${config.name}`
+          `🏓 𝗛𝗔𝗫𝗧𝗔𝗡𝗫 • 𝐏𝐈𝐍𝐆\nConnection: ${status}\nSession: ${config.name}`
         );
         break;
       }
@@ -1697,28 +1697,28 @@ export class WhatsAppBotInstance {
       case 'menu': {
         const activePrefix = config.prefix || '%';
         const menuText =
-          `╭━━━〔 𝗛𝗔𝗫𝗧𝗔𝗡𝗫 〕━━━╮\\n` +
-          `┃ 𝐋𝐎𝐀𝐃𝐄𝐑 𝐕𝟏.𝟐 • 𝐂𝐎𝐌𝐌𝐀𝐍𝐃 𝐌𝐄𝐍𝐔\\n` +
-          `╰━━━━━━━━━━━━━━━━━━╯\\n\\n` +
-          `⚙️ 𝐂𝐎𝐍𝐓𝐑𝐎𝐋\\n` +
-          `◦ ${activePrefix}help • Full command guide\\n` +
-          `◦ ${activePrefix}ping • Connection status\\n` +
-          `◦ ${activePrefix}stats • Session statistics\\n` +
-          `◦ ${activePrefix}pre <char> • Change prefix\\n\\n` +
-          `👑 𝐎𝐖𝐍𝐄𝐑𝐒 & 𝐀𝐂𝐂𝐄𝐒𝐒\\n` +
-          `◦ ${activePrefix}owners • View owners\\n` +
-          `◦ ${activePrefix}addowner / ${activePrefix}removeowner • Manage owners\\n` +
-          `◦ ${activePrefix}block / ${activePrefix}unblock • Manage blocked users\\n\\n` +
-          `🎯 𝐀𝐔𝐓𝐎 𝐑𝐄𝐏𝐋𝐘 & 𝐓𝐄𝐗𝐓\\n` +
-          `◦ ${activePrefix}monitors • View monitor targets\\n` +
-          `◦ ${activePrefix}addmtxt / ${activePrefix}rmmtxt • Manage monitor texts\\n` +
-          `◦ ${activePrefix}add htr / ${activePrefix}rm htr • Manage HTR targets\\n\\n` +
-          `🖼️ 𝐆𝐑𝐎𝐔𝐏 & 𝐋𝐎𝐎𝐏𝐒\\n` +
-          `◦ ${activePrefix}leak [start|stop] • Image loop\\n` +
-          `◦ ${activePrefix}ment [start|stop] • Mention loop\\n` +
-          `◦ ${activePrefix}temp [add|start|stop|clear] • Temp templates\\n` +
-          `◦ ${activePrefix}lpc @user • Verified one-time mention\\n` +
-          `◦ ${activePrefix}wipe • Clear this session's temp data\\n\\n` +
+          `╭━━━〔 𝗛𝗔𝗫𝗧𝗔𝗡𝗫 〕━━━╮\n` +
+          `┃ 𝐋𝐎𝐀𝐃𝐄𝐑 𝐕𝟏.𝟐 • 𝐂𝐎𝐌𝐌𝐀𝐍𝐃 𝐌𝐄𝐍𝐔\n` +
+          `╰━━━━━━━━━━━━━━━━━━╯\n\n` +
+          `⚙️ 𝐂𝐎𝐍𝐓𝐑𝐎𝐋\n` +
+          `◦ ${activePrefix}help • Full command guide\n` +
+          `◦ ${activePrefix}ping • Connection status\n` +
+          `◦ ${activePrefix}stats • Session statistics\n` +
+          `◦ ${activePrefix}pre <char> • Change prefix\n\n` +
+          `👑 𝐎𝐖𝐍𝐄𝐑𝐒 & 𝐀𝐂𝐂𝐄𝐒𝐒\n` +
+          `◦ ${activePrefix}owners • View owners\n` +
+          `◦ ${activePrefix}addowner / ${activePrefix}removeowner • Manage owners\n` +
+          `◦ ${activePrefix}block / ${activePrefix}unblock • Manage blocked users\n\n` +
+          `🎯 𝐀𝐔𝐓𝐎 𝐑𝐄𝐏𝐋𝐘 & 𝐓𝐄𝐗𝐓\n` +
+          `◦ ${activePrefix}monitors • View monitor targets\n` +
+          `◦ ${activePrefix}addmtxt / ${activePrefix}rmmtxt • Manage monitor texts\n` +
+          `◦ ${activePrefix}add htr / ${activePrefix}rm htr • Manage HTR targets\n\n` +
+          `🖼️ 𝐆𝐑𝐎𝐔𝐏 & 𝐋𝐎𝐎𝐏𝐒\n` +
+          `◦ ${activePrefix}leak [start|stop] • Image loop\n` +
+          `◦ ${activePrefix}ment [start|stop] • Mention loop\n` +
+          `◦ ${activePrefix}temp [add|start|stop|clear] • Temp templates\n` +
+          `◦ ${activePrefix}lpc @user • Verified one-time mention\n` +
+          `◦ ${activePrefix}wipe • Clear this session's temp data\n\n` +
           `Use ${activePrefix}help for the complete command guide.`;
         await replyWithBrandingImage("👑 𝗛𝗔𝗫𝗧𝗔𝗡𝗫 • 𝐂𝐎𝐌𝐌𝐀𝐍𝐃 𝐌𝐄𝐍𝐔", menuText);
         break;
@@ -2054,7 +2054,7 @@ export class WhatsAppBotInstance {
           `🎨 Texts cached: ${config.responseTexts?.length || 0}\n` +
           `👿 Haters registered: ${config.haterNames?.length || 0}`;
         await replyWithBrandingImage(
-          `📊 𝗛𝗔𝗫𝗧𝗔𝗡𝗫 • 𝐒𝐄𝐒𝐒𝐈𝐎𝐍 𝐒𝐓𝐀𝐓𝐒\\nSession: ${config.name}\\nUptime: ${h}h ${m}m\\nMessages: ${config.stats.msgs} • Replies: ${config.stats.replies}\\nCommands: ${config.stats.cmds}`,
+          `📊 𝗛𝗔𝗫𝗧𝗔𝗡𝗫 • 𝐒𝐄𝐒𝐒𝐈𝐎𝐍 𝐒𝐓𝐀𝐓𝐒\nSession: ${config.name}\nUptime: ${h}h ${m}m\nMessages: ${config.stats.msgs} • Replies: ${config.stats.replies}\nCommands: ${config.stats.cmds}`,
           textStats
         );
         break;
@@ -2486,7 +2486,7 @@ export class WhatsAppBotInstance {
           ...(suggestion ? [`Did you mean: ${activePrefix}${suggestion}?`] : []),
           `Use ${activePrefix}help to see available commands.`
         ];
-        await replyWithBrandingImage(errorLines.join("\\n"));
+        await replyWithBrandingImage(errorLines.join("\n"));
         break;
       }
     }
