@@ -134,8 +134,8 @@ export default function App() {
               <Bot className="w-4 h-4" />
             </div>
             <div>
-              <span className="text-sm font-bold text-white tracking-tight h-full">HaxtanxWA</span>
-              <span className="text-[9px] uppercase font-bold text-[#25D366] bg-[#25D366]/10 px-1.5 py-0.5 rounded ml-2 border border-[#25D366]/25 font-mono">Loader v2.4</span>
+              <span className="text-sm font-bold text-white tracking-tight h-full">HAXTANX</span>
+              <span className="text-[9px] uppercase font-bold text-violet-300 bg-violet-500/10 px-1.5 py-0.5 rounded ml-2 border border-violet-400/25 font-mono">LOADER V1.2</span>
             </div>
           </div>
 
@@ -172,15 +172,24 @@ export default function App() {
         <div className="max-w-7xl mx-auto px-4 py-10">
           
           {/* Welcome Billboard banner */}
-          <div className="mb-10 bg-[#141414] border border-[#262626] p-8 rounded-xl relative overflow-hidden shadow-2xl">
-            <div className="absolute top-0 right-0 w-80 h-80 bg-[#25D366]/5 rounded-full blur-3xl pointer-events-none" />
-            <h1 className="text-2xl font-bold tracking-tight text-white mb-2">
-              WhatsApp Bot Profiles Dashboard
-            </h1>
-            <p className="text-xs text-gray-400 max-w-2xl leading-relaxed mb-6 font-sans">
-              Create Haxtanx Server Loader Profile and Link with whatsapp Through Pair code & Scan QR & Manage Bot both from whatsapp and Bot Dashboard
-            </p>
-            <button
+          <section className="mb-10 min-h-[270px] bg-[#111014] border border-violet-400/20 rounded-2xl relative overflow-hidden shadow-2xl">
+            <img
+              src="/assets/branding/toji-hero.webp"
+              alt="Toji Fushiguro — Haxtanx Loader V1.2"
+              className="absolute inset-0 w-full h-full object-cover object-center opacity-55"
+              fetchPriority="high"
+            />
+            <div className="absolute inset-0 bg-gradient-to-r from-[#09080d] via-[#09080d]/90 to-[#09080d]/15" />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#09080d]/80 via-transparent to-transparent" />
+            <div className="relative z-10 max-w-2xl p-7 sm:p-10 flex flex-col items-start justify-center min-h-[270px]">
+              <span className="text-[10px] uppercase tracking-[0.28em] font-bold text-violet-300 mb-3">Connection engine • V1.2</span>
+              <h1 className="text-3xl sm:text-4xl font-black tracking-tight text-white mb-3">
+                HAXTANX <span className="text-violet-300">LOADER</span>
+              </h1>
+              <p className="text-xs sm:text-sm text-zinc-300 max-w-lg leading-relaxed mb-6 font-sans">
+                Manage your WhatsApp sessions, pairing, automation and bot configuration from one workspace.
+              </p>
+              <button
               onClick={() => setShowCreateModal(true)}
               className="h-10 px-5 bg-[#25D366] hover:bg-opacity-95 text-black rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all"
             >

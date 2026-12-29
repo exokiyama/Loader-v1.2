@@ -113,7 +113,7 @@ export const ActiveSessionView: React.FC<ActiveSessionViewProps> = ({ session, o
   };
 
   const handleWipeAuth = async () => {
-    if (!confirm('Are you absolutely sure you want to clear credentials cache? This will reset all linked WhatsApp sessions.')) return;
+    if (!confirm('Clear this session\'s temporary templates and temp loops? WhatsApp credentials, logs, stats, and other settings will be preserved.')) return;
     setLoading(true);
     try {
       const { error } = await api.sessions.wipe(session.id);
@@ -192,6 +192,9 @@ export const ActiveSessionView: React.FC<ActiveSessionViewProps> = ({ session, o
       {/* 1. Header Back & Quick Configuration actions */}
       <div className="flex flex-wrap items-center justify-between gap-4 mb-8 bg-[#141414] border border-[#262626] p-5 rounded-xl shadow-xl">
         <div className="flex items-center gap-4">
+          <div className="hidden sm:block w-12 h-12 rounded-xl overflow-hidden border border-emerald-400/25 shrink-0">
+            <img src="/assets/branding/zoro-accent.webp" alt="Zoro branding accent" className="w-full h-full object-cover" />
+          </div>
           <button
             onClick={onBack}
             className="h-9 px-4 bg-[#262626] border border-zinc-800 hover:bg-zinc-800 hover:text-white transition-all rounded-lg text-xs font-semibold text-zinc-300 cursor-pointer"
@@ -232,10 +235,10 @@ export const ActiveSessionView: React.FC<ActiveSessionViewProps> = ({ session, o
           <button
             onClick={handleWipeAuth}
             disabled={loading}
-            title="Clean all tokens"
+            title="Clear temporary templates and temporary loops only"
             className="h-10 px-4 bg-[#262626] hover:bg-zinc-800 hover:text-white border border-[#262626] text-slate-350 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer"
           >
-            <RefreshCcw className="w-3.5 h-3.5" /> Wipe Tokens
+            <RefreshCcw className="w-3.5 h-3.5" /> Clear Temp Data
           </button>
 
           <button

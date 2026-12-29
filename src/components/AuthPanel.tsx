@@ -69,12 +69,15 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({ onAuthSuccess }) => {
       <div className="max-w-md w-full bg-[#141414] border border-[#262626] rounded-xl p-8 shadow-2xl relative z-10">
         {/* App Branding */}
         <div className="flex flex-col items-center text-center">
-          <div className="w-16 h-16 bg-[#25D366]/10 border border-[#25D366]/20 rounded-xl flex items-center justify-center mb-4">
-            <Bot className="w-8 h-8 text-[#25D366]" />
+          <div className="w-full h-32 rounded-xl overflow-hidden relative border border-violet-400/20 mb-5">
+            <img src="/assets/branding/toji-hero.webp" alt="Haxtanx Loader V1.2" className="absolute inset-0 w-full h-full object-cover object-center opacity-75" />
+            <div className="absolute inset-0 bg-gradient-to-r from-[#09080d]/95 via-[#09080d]/55 to-transparent" />
+            <div className="relative z-10 h-full flex flex-col justify-center items-start px-5 text-left">
+              <span className="text-[9px] uppercase tracking-[0.25em] font-bold text-violet-300">Connection Engine</span>
+              <h1 className="text-xl font-black tracking-tight text-white mt-1">HAXTANX LOADER</h1>
+              <span className="text-[10px] text-zinc-300 font-mono mt-1">VERSION 1.2</span>
+            </div>
           </div>
-          <h1 className="text-2xl font-bold tracking-tight text-white mb-1.5 font-sans">
-            Haxtanx Wa Loader Bot Panel
-          </h1>
           <p className="text-xs text-slate-400 max-w-sm mb-6 leading-relaxed">
             Sign in with your account credentials.
           </p>
