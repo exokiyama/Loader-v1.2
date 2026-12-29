@@ -314,8 +314,12 @@ async function useDatabaseAuthState(sessionId: string) {
     }
   };
 
-  const saveCreds = async () => {
-    await saveBaileysCreds(sessionId, serializeAuthObject(creds));
+  let credsSaveQueue: Promise<void> = Promise.resolve();
+  const saveCreds = () => {
+    const snapshot = serializeAuthObject(creds);
+    const write = credsSaveQueue.then(() => saveBaileysCreds(sessionId, snapshot));
+    credsSaveQueue = write.catch(() => {});
+    return write;
   };
 
   return {
