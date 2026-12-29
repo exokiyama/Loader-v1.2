@@ -53,6 +53,41 @@ let localDb: LocalDbSchema = {
   baileys_keys: {},
   bot_logs: {}
 };
+let localDbLoadError: Error | null = null;
+
+function isRecord(value: unknown): value is Record<string, any> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function loadLocalDbFromDisk(): boolean {
+  if (!fs.existsSync(LOCAL_DB_PATH)) {
+    localDbLoadError = null;
+    return true;
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(LOCAL_DB_PATH, 'utf-8'));
+    if (!isRecord(parsed)) {
+      throw new Error('Local database root must be a JSON object');
+    }
+
+    localDb = {
+      users: Array.isArray(parsed.users) ? parsed.users : [],
+      auth_sessions: isRecord(parsed.auth_sessions) ? parsed.auth_sessions : {},
+      bot_sessions: isRecord(parsed.bot_sessions) ? parsed.bot_sessions : {},
+      baileys_creds: isRecord(parsed.baileys_creds) ? parsed.baileys_creds : {},
+      baileys_keys: isRecord(parsed.baileys_keys) ? parsed.baileys_keys : {},
+      bot_logs: isRecord(parsed.bot_logs) ? parsed.bot_logs : {}
+    };
+    localDbLoadError = null;
+    console.log(`[DB] Loaded local database: ${localDb.users.length} users, ${Object.keys(localDb.bot_sessions).length} sessions.`);
+    return true;
+  } catch (err) {
+    localDbLoadError = err instanceof Error ? err : new Error('Unknown local database read error');
+    console.error('[DB] Failed to read local database; writes are disabled to protect existing data:', localDbLoadError);
+    return false;
+  }
+}
 
 const pgConnString = process.env.SUPABASE_DB_URL || process.env.DATABASE_URL;
 let pgPool: pg.Pool | null = null;
@@ -72,33 +107,27 @@ if (pgConnString) {
   });
 } else {
   console.log('[DB] No Postgres Connection string found. Using local JSON database cache fallback.');
-  if (fs.existsSync(LOCAL_DB_PATH)) {
-    try {
-      const content = fs.readFileSync(LOCAL_DB_PATH, 'utf-8');
-      const parsed = JSON.parse(content);
-      localDb = {
-        ...localDb,
-        ...parsed,
-        auth_sessions: parsed.auth_sessions || {},
-        bot_sessions: parsed.bot_sessions || {},
-        baileys_creds: parsed.baileys_creds || {},
-        baileys_keys: parsed.baileys_keys || {},
-        bot_logs: parsed.bot_logs || {},
-        users: Array.isArray(parsed.users) ? parsed.users : []
-      };
-      console.log(`[DB] Loaded local database: ${localDb.users.length} users, ${Object.keys(localDb.bot_sessions).length} sessions.`);
-    } catch (err) {
-      console.error('[DB] Failed to read local database. Starting fresh:', err);
-    }
-  }
+  loadLocalDbFromDisk();
 }
 
 function saveLocalDb(): boolean {
   if (pgPool) return true;
+  if (localDbLoadError) {
+    console.error('[DB] Refusing to overwrite an unreadable local database.');
+    return false;
+  }
+
+  const temporaryPath = `${LOCAL_DB_PATH}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(LOCAL_DB_PATH, JSON.stringify(localDb, null, 2), 'utf-8');
+    fs.writeFileSync(temporaryPath, JSON.stringify(localDb, null, 2), 'utf-8');
+    fs.renameSync(temporaryPath, LOCAL_DB_PATH);
     return true;
   } catch (err) {
+    try {
+      fs.rmSync(temporaryPath, { force: true });
+    } catch {
+      // Preserve the original persistence error.
+    }
     console.error('[DB] Failed to persist local JSON database:', err);
     return false;
   }
@@ -275,7 +304,18 @@ export async function initDb() {
       }
     } catch (err) {
       console.error('[DB] Failed to connect or initialize Postgres tables. Falling back to local file!', err);
+      const failedPool = pgPool;
       pgPool = null;
+      if (failedPool) {
+        await failedPool.end().catch(poolError => {
+          console.warn('[DB] Failed to close unavailable Postgres pool:', poolError);
+        });
+      }
+
+      if (!loadLocalDbFromDisk()) {
+        throw new Error('Postgres is unavailable and the local JSON database could not be loaded. Refusing to start with empty data.');
+      }
+      console.warn('[DB] Postgres unavailable; using the loaded local JSON database fallback.');
     }
   }
 }
