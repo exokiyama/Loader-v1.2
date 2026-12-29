@@ -231,6 +231,10 @@ async function withRetry<T>(
 }
 
 export async function initDb() {
+  if (!pgPool && localDbLoadError) {
+    throw new Error('Local JSON database could not be loaded. Refusing to start with empty data.');
+  }
+
   if (pgPool) {
     try {
       const client = await pgPool.connect();
