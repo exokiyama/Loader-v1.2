@@ -128,7 +128,7 @@ export default function App() {
 
       {/* Primary Global Navigation */}
       <nav className="bg-[#0D0D0D] border-b border-[#262626] sticky top-0 z-40 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between">
+        <div className="max-w-7xl mx-auto px-4 min-h-16 py-3 flex flex-wrap items-center justify-between gap-y-3">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 bg-[#25D366]/10 border border-[#25D366]/25 rounded-lg flex items-center justify-center text-[#25D366]">
               <Bot className="w-4 h-4" />
@@ -139,7 +139,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2 sm:gap-4">
             <div className="hidden sm:flex items-center gap-2 bg-[#0A0A0A] pl-3 pr-4 py-1.5 rounded-lg border border-[#262626]">
               <UserIcon className="w-3.5 h-3.5 text-slate-400" />
               <div>
@@ -169,10 +169,10 @@ export default function App() {
           onBack={() => setSelectedSessionId(null)}
         />
       ) : (
-        <div className="max-w-7xl mx-auto px-4 py-10">
+        <div className="max-w-7xl mx-auto px-3 sm:px-4 py-6 sm:py-10">
           
           {/* Welcome Billboard banner */}
-          <section className="mb-10 min-h-[270px] bg-[#111014] border border-violet-400/20 rounded-2xl relative overflow-hidden shadow-2xl">
+          <section className="mb-8 sm:mb-10 min-h-[250px] sm:min-h-[270px] bg-[#111014] border border-violet-400/20 rounded-2xl relative overflow-hidden shadow-2xl">
             <img
               src="/assets/branding/toji-hero.webp"
               alt="Toji Fushiguro — Haxtanx Loader V1.2"
@@ -181,7 +181,7 @@ export default function App() {
             />
             <div className="absolute inset-0 bg-gradient-to-r from-[#09080d] via-[#09080d]/90 to-[#09080d]/15" />
             <div className="absolute inset-0 bg-gradient-to-t from-[#09080d]/80 via-transparent to-transparent" />
-            <div className="relative z-10 max-w-2xl p-7 sm:p-10 flex flex-col items-start justify-center min-h-[270px]">
+            <div className="relative z-10 w-full max-w-2xl p-6 sm:p-10 flex flex-col items-start justify-center min-h-[250px] sm:min-h-[270px]">
               <span className="text-[10px] uppercase tracking-[0.28em] font-bold text-violet-300 mb-3">Connection engine • V1.2</span>
               <h1 className="text-3xl sm:text-4xl font-black tracking-tight text-white mb-3">
                 HAXTANX <span className="text-violet-300">LOADER</span>
@@ -203,7 +203,7 @@ export default function App() {
             Active Bot Profiles ({sessions.length})
           </h2>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
             {sessions.map((sess) => {
               const isOnline = sess.status === 'Connected';
               const isPending = sess.status === 'Connecting';
@@ -212,7 +212,7 @@ export default function App() {
                 <motion.div
                   layout
                   key={sess.id}
-                  className="bg-[#141414] border border-[#262626] hover:border-gray-500 transition-all p-5 rounded-xl flex flex-col justify-between h-48 group shadow-xl"
+                  className="bg-[#141414] border border-[#262626] hover:border-gray-500 transition-all p-4 sm:p-5 rounded-xl flex flex-col justify-between min-h-48 h-auto group shadow-xl"
                 >
                   <div>
                     <div className="flex items-start justify-between">
@@ -287,12 +287,12 @@ export default function App() {
       {/* Create Profile Modal dialog */}
       <AnimatePresence>
         {showCreateModal && (
-          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex justify-center items-center p-4 z-50 select-none">
+          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex justify-center items-center p-3 sm:p-4 z-50 select-none overflow-y-auto">
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-[#141414] border border-[#262626] rounded-xl p-6 shadow-2xl max-w-md w-full"
+              className="bg-[#141414] border border-[#262626] rounded-xl p-5 sm:p-6 shadow-2xl max-w-md w-full max-h-[calc(100dvh-1.5rem)] overflow-y-auto"
             >
               <h3 className="text-md font-bold text-white mb-2 flex items-center gap-1.5">
                 🤖 Register Bot Profile

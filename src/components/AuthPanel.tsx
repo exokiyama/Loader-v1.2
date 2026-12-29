@@ -61,20 +61,20 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({ onAuthSuccess }) => {
   };
 
   return (
-    <div className="min-h-screen bg-[#0A0A0A] flex flex-col justify-center items-center p-6 select-none relative overflow-hidden">
+    <div className="min-h-screen bg-[#0A0A0A] flex flex-col justify-center items-center p-4 sm:p-6 select-none relative overflow-hidden">
       {/* Decorative gradient accents */}
       <div className="absolute top-0 left-0 w-96 h-96 bg-[#25D366]/5 rounded-full blur-3xl pointer-events-none" />
       <div className="absolute bottom-0 right-0 w-96 h-96 bg-[#25D366]/5 rounded-full blur-3xl pointer-events-none" />
 
-      <div className="max-w-md w-full bg-[#141414] border border-[#262626] rounded-xl p-8 shadow-2xl relative z-10">
+      <div className="max-w-md w-full max-h-[calc(100dvh-2rem)] overflow-y-auto bg-[#141414] border border-[#262626] rounded-xl p-5 sm:p-8 shadow-2xl relative z-10">
         {/* App Branding */}
         <div className="flex flex-col items-center text-center">
-          <div className="w-full h-32 rounded-xl overflow-hidden relative border border-violet-400/20 mb-5">
-            <img src="/assets/branding/toji-hero.webp" alt="Haxtanx Loader V1.2" className="absolute inset-0 w-full h-full object-cover object-center opacity-75" />
-            <div className="absolute inset-0 bg-gradient-to-r from-[#09080d]/95 via-[#09080d]/55 to-transparent" />
+          <div className="w-full h-36 sm:h-40 rounded-xl overflow-hidden relative border border-red-400/20 mb-5">
+            <img src="/assets/branding/yuji-accent.webp" alt="Yuji Itadori — Haxtanx Loader V1.2" className="absolute inset-0 w-full h-full object-cover object-center opacity-70" />
+            <div className="absolute inset-0 bg-gradient-to-r from-[#09080d]/95 via-[#09080d]/70 to-[#09080d]/10" />
             <div className="relative z-10 h-full flex flex-col justify-center items-start px-5 text-left">
-              <span className="text-[9px] uppercase tracking-[0.25em] font-bold text-violet-300">Connection Engine</span>
-              <h1 className="text-xl font-black tracking-tight text-white mt-1">HAXTANX LOADER</h1>
+              <span className="text-[9px] uppercase tracking-[0.25em] font-bold text-red-300">Connection Engine</span>
+              <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white mt-1">HAXTANX LOADER</h1>
               <span className="text-[10px] text-zinc-300 font-mono mt-1">VERSION 1.2</span>
             </div>
           </div>
