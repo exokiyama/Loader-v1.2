@@ -195,7 +195,8 @@ export default function App() {
             >
               <Plus className="w-4 h-4 text-black stroke-[3px]" /> Register Bot Profile
             </button>
-          </div>
+            </div>
+          </section>
 
           {/* Sessions grid listing */}
           <h2 className="text-xs font-bold uppercase tracking-widest text-slate-550 mb-4 select-none font-mono">
