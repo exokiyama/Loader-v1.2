@@ -1347,7 +1347,7 @@ export class WhatsAppBotInstance {
     }
 
     const rate = this.reserveLpcRateLimit(chatJid);
-    if (!rate.allowed) {
+    if (rate.allowed === false) {
       return {
         sent: false,
         mentionedJids: [],
