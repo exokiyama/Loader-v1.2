@@ -154,6 +154,7 @@ export function formatMenuMessage(params: MenuMessageParams): { caption: string;
     `  ◦ \`${p}help [topic]\` — Command guide`,
     `  ◦ \`${p}ping\` — Live status & latency`,
     `  ◦ \`${p}stats\` — Session metrics`,
+    `  ◦ \`${p}banchk <number>\` — WhatsApp ban status check`,
     `  ◦ \`${p}pre <char>\` — Change prefix`,
     `  ◦ \`${p}online on|off\` — Always-online presence`,
     `  ◦ \`${p}read on|off\` — Read receipts permission`,
@@ -335,6 +336,8 @@ export function formatHelpMessage(params: HelpMessageParams): { caption: string;
     '',
     ...topics.filters,
     '',
+    ...topics.banchk,
+    '',
     ...topics.hx,
     '',
     ...topics.htr,
@@ -358,7 +361,7 @@ export function formatHelpMessage(params: HelpMessageParams): { caption: string;
       topicHint + allSections.join('\n'),
       '',
       DIVIDER,
-      `Tip: Send \`${p}help <topic>\` (control, owners, monitors, filters, hx, htr, lpc, temp, groups).`
+      `Tip: Send \`${p}help <topic>\` (control, owners, monitors, filters, banchk, hx, htr, lpc, temp, groups).`
     ].join('\n')
   };
 }
