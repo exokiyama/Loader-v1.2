@@ -2669,7 +2669,8 @@ export class WhatsAppBotInstance {
       case 'temp': {
         const action = args[1]?.toLowerCase();
         const rawAfterPrefix = rawCommandText.trimStart().slice(prefix.length);
-        const rawTempPayload = rawAfterPrefix.replace(/^temp\\s+add(?:[ \\t]|$)/i, '').replace(/^[ \\t]/, '');
+        const afterTempAdd = rawAfterPrefix.slice(4).trimStart().slice(3);
+        const rawTempPayload = [' ', '\t', '\r', '\n'].includes(afterTempAdd[0]) ? afterTempAdd.slice(1) : afterTempAdd;
         const quotedMessage = msg?.message?.extendedTextMessage?.contextInfo?.quotedMessage
           || msg?.message?.imageMessage?.contextInfo?.quotedMessage
           || msg?.message?.videoMessage?.contextInfo?.quotedMessage;
