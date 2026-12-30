@@ -1526,7 +1526,6 @@ export class WhatsAppBotInstance {
     this.stopHxLoop(chatJid);
     this.hxCooldownUntil.delete(chatJid);
     this.lpcLastSentByChat.delete(chatJid);
-    this.lpcFooterCounts.delete(chatJid);
     this.cancelActiveLpc(chatJid);
     if (this.haxChatJid === chatJid) {
       this.isHaxRunning = false;
