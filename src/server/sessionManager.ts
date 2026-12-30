@@ -507,6 +507,7 @@ export class WhatsAppBotInstance {
   private lpcCallTimestamps: number[] = [];
   private lpcAbortController: AbortController | null = null;
   private lpcActiveChatJid: string | null = null;
+  private lpcFooterCounts = new Map<string, number>();
 
   // HX custom-message loop: bounded to five sends; delay is configurable per session.
   private hxTimer: NodeJS.Timeout | null = null;
@@ -1678,11 +1679,13 @@ export class WhatsAppBotInstance {
         return { sent: false, mentionedJids: [], skippedInvalid: invalidTokens, skippedUnverified, truncatedCount, cancelled: true };
       }
 
-      // Mention targets first, followed by the selected LPC template text.
+      // Preserve the per-chat footer counter and branded watermark on every LPC message.
+      const footerCount = (this.lpcFooterCounts.get(chatJid) || 0) + 1;
       const sent = await socket.sendMessage(chatJid, {
-        text: `${mentionsStr}\n${selectedText}`,
+        text: `${mentionsStr}\n${selectedText}\n\n_乂 ❥ ${footerCount} 父 ✧_\n${getRandomWatermark()}`,
         mentions: mentionJids
       });
+      this.lpcFooterCounts.set(chatJid, footerCount);
       this.recordSentMessageId(sent);
 
       const current = await this.getSessionConfig();
