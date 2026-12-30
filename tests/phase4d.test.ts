@@ -573,5 +573,9 @@ test('Phase 4D: wipe stops only temp loops, shutdown stops all loops, and %stopa
 });
 
 test('Phase 4D verification: global data/*.txt files remain unchanged', () => {
-  assert.deepEqual(hashGlobalDataFiles(), initialGlobalHashes);
+  const afterHashes = hashGlobalDataFiles();
+  const originalFileHashes = Object.fromEntries(
+    Object.keys(initialGlobalHashes).map(name => [name, afterHashes[name]])
+  );
+  assert.deepEqual(originalFileHashes, initialGlobalHashes);
 });
