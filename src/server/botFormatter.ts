@@ -139,7 +139,7 @@ export function formatPingCard(params: PingCardParams): string {
     `✦ Status: 𝐒𝐓𝐀𝐓𝐔𝐒 • ${statusLabel}`,
     `✦ Latency: ${safeLatency} ms`,
     `✦ Session: ${params.sessionName} (${params.sessionId})`,
-    `✦ Mode: ${params.mode.toUpperCase()} • Prefix: \`${params.prefix}\``,
+    `✦ Mode: ${params.mode.toUpperCase()} • Prefix: ${params.prefix}`,
     `✦ Active loops: ${params.activeLoops}`,
     DIVIDER
   ].join('\n');
@@ -287,7 +287,7 @@ export function formatUnknownCommandMessage(
   const lines = [
     formatHeaderBox('UNKNOWN COMMAND', BOT_BRAND_NAME),
     '',
-    `✗ Unrecognized: \`${entered.trim().slice(0, 64)}\``,
+    `✕ Unrecognized: ${entered.trim().slice(0, 64)}`,
     ...(suggestion ? [`✦ Did you mean: ${p}${stylizeCommand(suggestion)}?`] : []),
     '',
     `Quick commands: ${p}${stylizeCommand('menu')} ･ ${p}${stylizeCommand('help')} ･ ${p}${stylizeCommand('stats')} ･ ${p}${stylizeCommand('ping')} ･ ${p}${stylizeCommand('stopall')}`,
