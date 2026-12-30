@@ -22,7 +22,7 @@ export function normalizeBanCheckNumber(input: string): string | null {
 const violationTypes: Record<string, string> = {
   '15': 'Permanent',
   '21': 'Temporary',
-  '14': 'Review Not Requested'
+  '14': 'Banned - Review Not Requested (Violation 14)'
 };
 
 export async function checkBanStatus(
@@ -57,7 +57,7 @@ export async function checkBanStatus(
       return {
         number: normalized, status: 'BANNED', isBanned: true,
         ...(typeof data.reason === 'string' ? { reason: data.reason.slice(0, 240) } : {}),
-        ...(code ? { violation_code: code, violation_type: typeof data.violation_type === 'string' ? data.violation_type.slice(0, 120) : (violationTypes[code] || 'Unknown') } : {})
+        ...(code ? { violation_code: code, violation_type: violationTypes[code] || (typeof data.violation_type === 'string' ? data.violation_type.slice(0, 120) : 'Unknown') } : {})
       };
     }
     if (data.isBanned === false && status === 'ACTIVE') {
