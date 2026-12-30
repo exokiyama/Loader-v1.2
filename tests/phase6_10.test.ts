@@ -86,9 +86,10 @@ test('Phase 6: botFormatter renders clean Haxtanx-Loader V1.2 cards with zero th
 
 test('Phase 6: help supports overview, topic filtering, aliases, and unknown-topic fallback', () => {
   const overview = formatHelpMessage({ prefix: '$', maxLpcTargets: 5 });
-  assert.ok(overview.body.includes('$help <topic>'));
-  assert.ok(overview.body.includes('$lpc @user'));
-  assert.ok(overview.body.includes('max 5 targets'));
+  assert.ok(overview.body.includes('$help'));
+  assert.ok(overview.body.includes('$lpc'));
+  assert.ok(overview.body.includes('$autoread on'));
+  assert.ok(!overview.body.includes(' — '));
 
   const hxTopic = formatHelpMessage({ prefix: '!', topic: 'hx', maxLpcTargets: 5 });
   assert.ok(hxTopic.caption.includes('HELP (HX)'));
@@ -102,6 +103,7 @@ test('Phase 6: help supports overview, topic filtering, aliases, and unknown-top
   const missingTopic = formatHelpMessage({ prefix: '%', topic: 'nonexistent', maxLpcTargets: 5 });
   assert.ok(missingTopic.body.includes('Unknown topic "nonexistent"'));
   assert.ok(missingTopic.body.includes('%owners'));
+  assert.ok(!missingTopic.body.includes(' — '));
 });
 
 test('Phase 6: unknown command suggests closest match and all branding artwork exists', () => {
