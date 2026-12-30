@@ -970,7 +970,7 @@ export class WhatsAppBotInstance {
 
     try {
       // Ensure session configuration (including processFromMe default) is loaded before connecting
-      await this.getSessionConfig(true);
+      const sessionConfig = await this.getSessionConfig(true);
       await this.addLog('sys', 'Initializing database credentials framework...');
       const { state, saveCreds } = await useDatabaseAuthState(this.sessionId, this.lifecycleEpoch);
       const version = await getBaileysVersionCached();
@@ -989,7 +989,7 @@ export class WhatsAppBotInstance {
         printQRInTerminal: false,
         auth: state,
         browser: Browsers.macOS('Safari'),
-        markOnlineOnConnect: true,
+        markOnlineOnConnect: Boolean(sessionConfig?.alwaysOnline),
         syncFullHistory: false,
         emitOwnEvents: false,
         defaultQueryTimeoutMs: 20000,
@@ -1277,7 +1277,7 @@ export class WhatsAppBotInstance {
     if (msg.key?.fromMe && !processFromMe) return;
 
     // Mark incoming messages as read only when the owner enabled auto-read.
-    if (!msg.key?.fromMe && config.autoRead && msg.key?.id && this.sock) {
+    if (!msg.key?.fromMe && config.readReceipts !== false && config.autoRead && msg.key?.id && this.sock) {
       await this.sock.readMessages([msg.key]).catch(() => {});
     }
 
