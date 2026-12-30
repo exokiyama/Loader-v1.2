@@ -38,7 +38,9 @@ test('parses the supplied ACTIVE and BANNED API examples', async () => {
   assert.equal(active.reason, 'incorrect');
   const activeReport = formatBanCheckReport(active);
   assert.match(activeReport, /Owner: 𝑯𝑨𝑿𝑻𝑨𝑵𝑿/);
-  assert.match(activeReport, /WhatsApp Status: ACTIVE/);
+  assert.match(activeReport, /WhatsApp Status  •  ACTIVE/);
+  assert.ok(!activeReport.includes('╭━━'));
+  assert.ok(!activeReport.includes('┃'));
   assert.doesNotMatch(activeReport, /SILENT TECH|FREE|SILENT MD/);
 
   const banned = await checkBanStatus('923294288735', 'test-secret', async () =>
@@ -62,7 +64,8 @@ test('parses the supplied ACTIVE and BANNED API examples', async () => {
   assert.equal(banned.status, 'BANNED');
   assert.equal(banned.violation_code, '14');
   assert.equal(banned.violation_type, 'Banned - Review Not Requested (Violation 14)');
-  assert.match(formatBanCheckReport(banned), /WhatsApp Status: BANNED/);
+  assert.match(formatBanCheckReport(banned), /WhatsApp Status  •  BANNED/);
+  assert.ok(!formatBanCheckReport(banned).includes('╭━━'));
 });
 
 test('returns only a validated ACTIVE verdict', async () => {
