@@ -158,7 +158,7 @@ export function formatMenuMessage(params: MenuMessageParams): { caption: string;
     `  ◦ \`${p}stopall\` — Stop active loops`,
     '',
     '▸ *OWNERS & FILTERS*',
-    `  ◦ \`${p}owners\` • \`${p}addowner\` • \`${p}removeowner\``,
+    `  ◦ \`${p}owners\` • \`${p}removeowner\``,
     `  ◦ \`${p}blocked\` • \`${p}block\` • \`${p}unblock\``,
     `  ◦ \`${p}mute\` • \`${p}unmute\``,
     '',
@@ -170,9 +170,9 @@ export function formatMenuMessage(params: MenuMessageParams): { caption: string;
     '▸ *GROUPS, MEDIA & TEMPLATES*',
     `  ◦ \`${p}leak [start|stop]\` — Image loop`,
     `  ◦ \`${p}ment [start|stop]\` — Mention loop`,
-    `  ◦ \`${p}hx <text|stop>\` — Bounded custom message`,
+    `  ◦ \`${p}hx <text|stop>\` — Custom message loop`,
     `  ◦ \`${p}temp [add|start|stop|clear]\` — Temp templates`,
-    `  ◦ \`${p}lpc @user\` — Verified one-time mention`,
+    `  ◦ \`${p}lpc @user|number\` — Mention target with LPC text`,
     `  ◦ \`${p}wipe\` — Clear this session's temp data`,
     '',
     DIVIDER,
@@ -185,7 +185,7 @@ export function formatMenuMessage(params: MenuMessageParams): { caption: string;
 export interface HelpMessageParams {
   prefix: string;
   topic?: string;
-  maxLpcTargets: number;
+  maxLpcTargets?: number;
 }
 
 export function formatHelpMessage(params: HelpMessageParams): { caption: string; body: string } {
@@ -200,7 +200,7 @@ export function formatHelpMessage(params: HelpMessageParams): { caption: string;
       `  ◦ \`${p}ping\` — Check status & handler latency`,
       `  ◦ \`${p}stats\` — View live session statistics`,
       `  ◦ \`${p}pre <char>\` — Change command prefix (1–2 chars)`,
-      `  ◦ \`${p}set del <type> <sec>\` — Delay [ment|hax|lpc|leak|htr|temp|hx] (10–3600s)`,
+      `  ◦ \`${p}set del <type> <sec>\` — Delay [ment|hax|lpc|leak|htr|temp|hx] (2–3600s)`,
       `  ◦ \`${p}stopall\` — Stop every active loop in this session`,
       `  ◦ \`${p}addbot <phone>\` — Provision a new bot node`
     ],
@@ -228,9 +228,9 @@ export function formatHelpMessage(params: HelpMessageParams): { caption: string;
     ],
     hx: [
       '▸ *HX CUSTOM MESSAGE*',
-      `  ◦ \`${p}hx <text>\` — Send custom message (max 5 sends, configurable interval)`,
-      `  ◦ \`${p}hx stop\` — Stop active HX loop (60s restart cooldown)`,
-      `  ◦ \`${p}set del hx <seconds>\` — Configure HX interval (10–3600s)`
+      `  ◦ \`${p}hx <text>\` — Send custom message loop`,
+      `  ◦ \`${p}hx stop\` — Stop active HX loop`,
+      `  ◦ \`${p}set del hx <seconds>\` — Configure HX interval (2–3600s)`
     ],
     htr: [
       '▸ *HTR & HATERS*',
@@ -243,11 +243,15 @@ export function formatHelpMessage(params: HelpMessageParams): { caption: string;
       `  ◦ \`${p}addhater <name>\` / \`${p}rmhater <name>\` / \`${p}haters\``
     ],
     lpc: [
-      '▸ *LPC (VERIFIED ONE-TIME MENTION)*',
-      `  ◦ \`${p}lpc @user\` — Single rate-limited mention (max ${params.maxLpcTargets} targets)`,
-      `  ◦ \`${p}stoplpc\` / \`${p}stopall\` — Cancel pending LPC lookup`,
+      '▸ *LPC MENTIONS & TEXT*',
+      `  ◦ \`${p}lpc @user|number\` — Mention target and send LPC text`,
+      `  ◦ \`${p}lpc stop\` — Stop active LPC operation`,
       `  ◦ \`${p}add lptxt <text>\` — Append line to this session's lpc.txt`,
       `  ◦ \`${p}rm lptxt <text>\` — Remove exact line from lpc.txt`
+    ],
+    banchk: [
+      '▸ *WHATSAPP BAN CHECKER*',
+      `  ◦ \`${p}banchk <number>\` — Check WhatsApp ban status`
     ],
     temp: [
       '▸ *TEMP TEMPLATES & WIPE*',
@@ -289,6 +293,7 @@ export function formatHelpMessage(params: HelpMessageParams): { caption: string;
     hater: 'htr',
     haters: 'htr',
     hax: 'htr',
+    banchk: 'banchk',
     wipe: 'temp',
     leak: 'groups',
     ment: 'groups',
