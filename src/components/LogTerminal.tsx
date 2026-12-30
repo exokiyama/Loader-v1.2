@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { LogEntry } from '../types';
+import { retainOperationalLogs } from '../server/logRetention';
 import { api } from '../lib/api';
 import {
   AlertCircle,
@@ -41,7 +42,7 @@ export const LogTerminal: React.FC<LogTerminalProps> = ({ sessionId, isConnected
         if (error) {
           setStreamError(error);
         } else {
-          setLogs([...data].reverse());
+          setLogs(retainOperationalLogs([...data].reverse(), 50));
           setStreamError(null);
         }
       } catch (err: any) {
@@ -81,10 +82,7 @@ export const LogTerminal: React.FC<LogTerminalProps> = ({ sessionId, isConnected
           const parsed = JSON.parse(event.data);
           if (parsed.type === 'log' && parsed.data) {
             const log = parsed.data as LogEntry;
-            setLogs((prev) => {
-              const merged = [...prev, log];
-              return merged.length > 50 ? merged.slice(merged.length - 50) : merged;
-            });
+            setLogs((prev) => retainOperationalLogs([...prev, log], 50));
           } else if (parsed.type === 'error' && parsed.error) {
             setStreamError(String(parsed.error));
           }
