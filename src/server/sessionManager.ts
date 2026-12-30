@@ -337,6 +337,9 @@ export function applySessionDefaults(session: BotSession): BotSession {
   return {
     ...session,
     processFromMe: typeof session.processFromMe === 'boolean' ? session.processFromMe : true,
+    alwaysOnline: typeof session.alwaysOnline === 'boolean' ? session.alwaysOnline : false,
+    readReceipts: typeof session.readReceipts === 'boolean' ? session.readReceipts : true,
+    autoRead: typeof session.autoRead === 'boolean' ? session.autoRead : false,
     owners: Array.isArray(session.owners) ? session.owners : [],
     monitors: Array.isArray(session.monitors) ? session.monitors : [],
     blocked: Array.isArray(session.blocked) ? session.blocked : [],
@@ -1272,6 +1275,11 @@ export class WhatsAppBotInstance {
 
     const processFromMe = typeof config.processFromMe === 'boolean' ? config.processFromMe : true;
     if (msg.key?.fromMe && !processFromMe) return;
+
+    // Mark incoming messages as read only when the owner enabled auto-read.
+    if (!msg.key?.fromMe && config.autoRead && msg.key?.id && this.sock) {
+      await this.sock.readMessages([msg.key]).catch(() => {});
+    }
 
     // Increment message counter in memory and flush periodically
     config.stats = {
@@ -2240,6 +2248,36 @@ export class WhatsAppBotInstance {
         if (notes.length > 0) {
           await reply(notes.join('\n'));
         }
+        break;
+      }
+
+      case 'online': {
+        const value = args[1]?.toLowerCase();
+        if (!['on', 'off'].includes(value || '')) return reply(`❌ Usage: ${prefix}online on|off`);
+        const enabled = value === 'on';
+        await updateDoc(sessionRef, { alwaysOnline: enabled });
+        if (this.sock && this.isConnected) {
+          await this.sock.sendPresenceUpdate(enabled ? 'available' : 'unavailable').catch(() => {});
+        }
+        await reply(enabled ? '🟢 Always-online presence enabled for this connection.' : '⚫ Always-online presence disabled.');
+        break;
+      }
+
+      case 'read': {
+        const value = args[1]?.toLowerCase();
+        if (!['on', 'off'].includes(value || '')) return reply(`❌ Usage: ${prefix}read on|off`);
+        const enabled = value === 'on';
+        await updateDoc(sessionRef, { readReceipts: enabled });
+        await reply(enabled ? '✅ Read receipts preference enabled.' : '✅ Read receipts preference disabled.');
+        break;
+      }
+
+      case 'autoread': {
+        const value = args[1]?.toLowerCase();
+        if (!['on', 'off'].includes(value || '')) return reply(`❌ Usage: ${prefix}autoread on|off`);
+        const enabled = value === 'on';
+        await updateDoc(sessionRef, { autoRead: enabled });
+        await reply(enabled ? '✅ Auto-read enabled for incoming messages.' : '✅ Auto-read disabled.');
         break;
       }
 
