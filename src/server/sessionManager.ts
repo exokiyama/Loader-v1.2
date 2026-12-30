@@ -147,44 +147,42 @@ const HTR_FILE_PATH = path.join(DATA_DIR, 'htr.txt');
 function ensureDataFiles() {
   if (!fs.existsSync(HATER_FILE_PATH)) {
     fs.writeFileSync(HATER_FILE_PATH, [
-      "TERI DIDI JAHIL GAWAR RAND",
-      "DADDY HAMZA TERI DIDI KI CHUT MAI LAUDA MAR K KHOON NIKAL DE",
-      "TERI DIDI KI CHUT MAI HATHI KA LUND",
-      "TERI AMA KHOTHI KI BACHI",
-      "TERI AMA RANDI KI BACHI HAI NA",
-      "TERI MAA KUTTI KI BACHI",
-      "HAMZA NAI TERI MUMMY KI CHUT KAISE PHARI"
+      "Status check from Haxtanx-Loader V1.2.",
+      "Reminder: stay active and check updates.",
+      "Broadcast template line ready.",
+      "Default safe message template active.",
+      "Customize these lines per session from the dashboard."
     ].join('\n') + '\n', 'utf-8');
   }
   if (!fs.existsSync(LPC_FILE_PATH)) {
     fs.writeFileSync(LPC_FILE_PATH, [
-      "LAUDE LE KE APNI DIDI KO DE DE RANDI KE BACHE",
-      "TERI DIDI KO APNA LAUDE FEEL KRWAUN SASTE JAHIL GAWAR K BACHE",
-      "TERI MAA KA RAPE KR DUN GA",
-      "TERI MAA KO KHA JAUN",
-      "TERI AMA KI CHUT KALPA DUN"
+      "Hey, quick check-in!",
+      "Hope your day is going well.",
+      "Just sending a quick ping from Haxtanx-Loader.",
+      "Let me know when you're free.",
+      "Checking in — all systems online!"
     ].join('\n') + '\n', 'utf-8');
   }
   if (!fs.existsSync(MON_FILE_PATH)) {
     fs.writeFileSync(MON_FILE_PATH, [
-      "TERI MAA KO GB RANDI BNA K PELUN",
-      "TERI MAA KI CHUT MAI SIREN LAGA K RAPE KRUN.",
-      "TERI MAA KI CHUT MAI TOKOYO DRIFTING KRUN RANDI KE BACHE "
+      "Thanks for your message — I'll check in shortly.",
+      "Got your update, appreciate the heads-up!",
+      "Message received via Haxtanx-Loader monitor."
     ].join('\n') + '\n', 'utf-8');
   }
   if (!fs.existsSync(MENT_FILE_PATH)) {
     fs.writeFileSync(MENT_FILE_PATH, [
-      "TERI MAA RAND",
-      "TERI DIDI GAWAR RAND",
-      "TERI MAA SASTI RANDI KI BACHI"
+      "Quick mention from Haxtanx-Loader!",
+      "Please check the latest update when you can.",
+      "Heads up — new activity in this chat."
     ].join('\n') + '\n', 'utf-8');
   }
   if (!fs.existsSync(HTR_FILE_PATH)) {
     fs.writeFileSync(HTR_FILE_PATH, [
-      "TERI M44 K1 CHU7 N4MUN3",
-      "T3R1 R4ND1 M44 K1 CHU7 M41 L4UD4 M4RUN N4MUN3 K3 B4CH3",
-      "HAMZA PAPA T3R1 M44 K1 CHU7 PH4RY3 G4",
-      "T3RI D1D1 K3 BOOBS DUB4 K3 LUND M4RUN"
+      "Message received and noted.",
+      "Auto-reply active for this session.",
+      "Thanks for reaching out — response logged.",
+      "Haxtanx-Loader safe responder template active."
     ].join('\n') + '\n', 'utf-8');
   }
 }
@@ -290,19 +288,11 @@ export function resolveSessionTemplates(
 
 // Generate stylized random watermarks
 const WATERMARKS = [
-  "> 𝙁𝙀𝙀𝙇 𝙔𝙊𝙐𝙍 𝘿𝘼𝘿𝘿𝙔 𝙃𝘼𝙈𝙕𝘼 ⚡",
-  "> 𝙁𝙀𝙀𝙇 𝙔𝙊𝙐𝙍 𝘿𝙀𝙑 𝘿𝘼𝘿 𝙃𝘼𝙈𝙕𝘼 👑",
-  "> 𝘿𝙀𝙑 𝘽𝙔 𝙃𝘼𝙈𝙕𝘼 𝙋𝘼𝙋𝘼 🕷",
+  "> 𝙃𝘼𝙓𝙏𝘼𝙉𝙓 𝙇𝙊𝘼𝘿𝙀𝙍 V1.2 ⚡",
+  "> 𝙋𝙊𝙒𝙀𝙍𝙀𝘿 𝘽𝙔 𝙃𝘼𝙓𝙏𝘼𝙉𝙓-𝙇𝙊𝘼𝘿𝙀𝙍 👑",
+  "> 𝙃𝘼𝙓𝙏𝘼𝙉𝙓 • 𝙎𝘼𝙁𝙀 𝙏𝙀𝙈𝙋𝙇𝘼𝙏𝙀 ✧",
   "> 𝙃𝘼𝙓𝙏𝘼𝙉𝙓 𝙇𝙊𝘼𝘿𝙀𝙍 V1.2 𝘽𝙔 𝘿𝘼𝘿𝘿𝙔 𝙃𝘼𝙈𝙕𝘼 ⋆༺𓆩☠︎︎𓆪༻⋆",
-  "> 𝙁𝙀𝙀𝙇 𝙔𝙊𝙐𝙍 𝘿𝘼𝘿𝘿𝙔 𝙔𝙐𝙑𝙍𝘼𝙅 😝",
-  "> 𝙁𝙀𝙀𝙇 𝙔𝙊𝙐𝙍 𝘿𝘼𝘿𝘿𝙔 𝙀𝙍𝙄𝘾 😋",
-  "> 𝙁𝙀𝙀𝙇 𝙔𝙊𝙐𝙍 𝙑𝙆 𝘿𝘼𝘿𝘿𝙔 😘",
-  "> 𝑭𝑬𝑬𝑳 𝒀𝑶𝑼𝑹 𝑫𝑨𝑫𝑫𝒀 𝑪𝑶𝑩𝑹𝑨 ᰔ",
-  "> 𝑲𝑯𝑼𝑲𝑼 𝙆𝙄 𝘾𝙃𝙐𝙏 𝙆𝘼 𝙋𝙄𝙔𝘼𝙎𝘼 𝑪𝑶𝑩𝑹𝑨 𝙃𝙐𝙉 🥴",
-  "> 𝙁𝙀𝙀𝙇 𝙔𝙊𝙐𝙍 𝘿𝘼𝘿𝘿𝙔 𝑻𝑯𝑼𝑵𝑫𝑬𝑹⚡",
-  "> 𝑷𝑶𝑾𝑬𝑹𝑬𝑫 𝑩𝒀 𝑫𝑨𝑫𝑫𝒀 𝑻𝑯𝑼𝑵𝑫𝑬𝑹 ⚡",
-  "> 𝘼𝙍𝙎𝙃𝙄 𝙆𝙄 𝘾𝙃𝙐𝙏 𝙆𝘼 𝙋𝙄𝙔𝘼𝙎𝘼 𝙀𝙍𝙄𝘾 𝙃𝙐𝙉 🥴",
-  "> 𝙔𝘼𝙈𝙄𝙆𝙊 𝙆𝙄 𝙈𝘼𝘼 𝘾𝙃𝙊𝘿 𝘿𝙐𝙉 𝙔𝙐𝙑𝙍𝘼𝙅 𝙃𝙐𝙉 🥵"
+  "> 𝙋𝙊𝙒𝙀𝙍𝙀𝘿 𝘽𝙔 𝙏𝙃𝙐𝙉𝘿𝙀𝙍 ⚡"
 ];
 function getRandomWatermark(): string {
   return WATERMARKS[Math.floor(Math.random() * WATERMARKS.length)];
@@ -1390,13 +1380,13 @@ export class WhatsAppBotInstance {
       let replyText = '';
 
       if (isSticker) {
-        const responses = ["YE STICKER TERI DIDI K PHUDDE MAI DAL DUN😂🔥", "TERI MUMMY KI KAALI PHUDDU RANDI K BACHE 😂", "TERI DIDI KI BUND MAI STICKER MARUN NAMUNE🔥", "DALE TERI BHEN KA BHOSDA LAAL KRUN"];
+        const responses = ["Sticker received!", "Got your sticker.", "Nice sticker — message noted."];
         replyText = responses[Math.floor(Math.random() * responses.length)];
       } else if (text === '..') {
-        const responses = ["TERI MUMMY K PHUDDE MAI . MARUN ", "TERI MAA NAMUNI RAND MADARCHOD", "TERI MUMMY HAWABAZ KHOTHI", "TERI NANI DAALLI KI BAACHI HAI NA IS LIYE TERI MAA KO . SAI PAIDA KYA🥵", "TERI DIDI K BOOBS DUBA DE HAMZA PAPA"];
+        const responses = ["Ping noted.", "Message received.", "Checking in — still active."];
         replyText = responses[Math.floor(Math.random() * responses.length)];
       } else if (text && /^\d+$/.test(text.replace(/[\s-().]/g, ''))) {
-        const responses = ["AJA NAMUNE TERI MUMMY KI CHUT MAI APNA SPERM SPAM KRUN😂", "TERI MUMMY KO RANDI NO 1 BNA DUN LAUDE", "TERI DIDI K PHUDDE MAI COUNT START KRUN KYA NAMUN", "MUJHE TERI DIDI KA PHUDDA CHAIYE KITNE KA MILYE GA 🤤"];
+        const responses = ["Numeric message received.", "Got that number — noted.", "Logged your message."];
         replyText = responses[Math.floor(Math.random() * responses.length)];
       } else {
         const wordCount = text.split(/\s+/).filter(w => w.length > 0).length;
@@ -1404,9 +1394,9 @@ export class WhatsAppBotInstance {
           const htrLines = readSessionTemplateLines(config, 'htr.txt');
           const rawText = htrLines.length > 0
             ? htrLines[Math.floor(Math.random() * htrLines.length)]
-            : 'RANDI PENCHOD';
-          
-          const emojis = ['😂', '🔥', '🍆', '🤫', '💀', '🤡', '💦', '🤪', '🤬', '🍑', '👻', '🤤', '👿', '🥵', '🥵💦', '🥺', '👙', '💋', '🩸'];
+            : 'Message received and noted.';
+
+          const emojis = ['✦', '⚡', '👋', '✅', '💬', '📌'];
           const randomEmoji = emojis[Math.floor(Math.random() * emojis.length)];
           const hname = config.hname || '';
           const namePart = hname ? hname + ' ' : '';
@@ -1679,10 +1669,10 @@ export class WhatsAppBotInstance {
         return { sent: false, mentionedJids: [], skippedInvalid: invalidTokens, skippedUnverified, truncatedCount, cancelled: true };
       }
 
-      // Preserve the per-chat footer counter and branded watermark on every LPC message.
+      // Format: @mentions, safe LPC template line, watermark, then live per-chat count.
       const footerCount = (this.lpcFooterCounts.get(chatJid) || 0) + 1;
       const sent = await socket.sendMessage(chatJid, {
-        text: `${mentionsStr}\n${selectedText}\n\n_乂 ❥ ${footerCount} 父 ✧_\n${getRandomWatermark()}`,
+        text: `${mentionsStr}\n${selectedText}\n\n${getRandomWatermark()}\n乂 ❥ ${footerCount} 父 ✧`,
         mentions: mentionJids
       });
       this.lpcFooterCounts.set(chatJid, footerCount);
@@ -1875,8 +1865,8 @@ export class WhatsAppBotInstance {
           },
           allowedGroups: [],
           responseTexts: [
-            "ISKI MAA KI CHUT KALPAYE GYI BY DADDY HAMZA ",
-            "CHUT PHARYE GA DADDY HAMZA KA LOADER"
+            "Hello! I'm currently busy — I'll reply soon.",
+            "Message received via Haxtanx-Loader V1.2."
           ],
           owners: config.owners || [senderPhone],
           monitors: [],

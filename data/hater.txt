@@ -1,0 +1,5 @@
+Status check from Haxtanx-Loader V1.2.
+Reminder: stay active and check updates.
+Broadcast template line ready.
+Default safe message template active.
+Customize these lines per session from the dashboard.
