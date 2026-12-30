@@ -148,13 +148,13 @@ export interface MenuMessageParams {
 export function formatMenuMessage(params: MenuMessageParams): { caption: string; body: string } {
   const p = params.prefix || '%';
   const caption = `✦ ${BOT_BRAND_NAME} • COMMAND MENU`;
-  const sections = [
-    ['CONTROL', ['help', 'menu', 'ping', 'stats', 'banchk', 'pre', 'online', 'read', 'autoread', 'stopall']],
+  const sections: Array<[string, string[]]> = [
+    ['CONTROL', ['help', 'menu', 'ping', 'stats', 'banchk', 'pre', 'online on', 'online off', 'read on', 'read off', 'autoread on', 'autoread off', 'stopall']],
     ['OWNERS', ['owners', 'addowner', 'removeowner']],
     ['FILTERS', ['blocked', 'block', 'unblock', 'mute', 'unmute']],
     ['MONITORS', ['monitors', 'addmonitor', 'removemonitor']],
     ['TEXT & HTR', ['addmtxt', 'rmmtxt', 'add htr', 'rm htr', 'haters', 'addhater', 'rmhater', 'addhatxt', 'rmhatxt']],
-    ['LOOPS & TEMPLATES', ['leak', 'ment', 'hx', 'lpc', 'temp', 'wipe', 'set']],
+    ['LOOPS & TEMPLATES', ['leak start', 'leak stop', 'ment start', 'ment stop', 'hx', 'hx stop', 'lpc', 'temp add', 'temp start', 'temp stop', 'temp clear', 'wipe', 'set del']],
     ['GROUPS', ['join', 'left', 'leave', 'nuke']],
     ['BOT', ['addbot']]
   ];
@@ -164,7 +164,7 @@ export function formatMenuMessage(params: MenuMessageParams): { caption: string;
     '',
     ...sections.flatMap(([heading, commands]) => [
       `▸ *${heading}*`,
-      ...(commands as string[]).map(command => `  ◦ \`${p}${command}\``)
+      ...commands.map(command => `  ◦ \`${p}${command}\``)
     ]),
     '',
     DIVIDER
@@ -182,31 +182,34 @@ export function formatHelpMessage(params: HelpMessageParams): { caption: string;
   const p = params.prefix || '%';
   const topic = (params.topic || '').trim().toLowerCase();
   const sections: Array<[string, string[]]> = [
-    ['CONTROL', ['help', 'menu', 'ping', 'stats', 'banchk', 'pre', 'set', 'online', 'read', 'autoread', 'stopall', 'addbot']],
+    ['CONTROL', ['help', 'menu', 'ping', 'stats', 'banchk', 'pre', 'set del', 'online on', 'online off', 'read on', 'read off', 'autoread on', 'autoread off', 'stopall', 'addbot']],
     ['OWNERS', ['owners', 'addowner', 'removeowner']],
     ['MONITORS', ['monitors', 'addmonitor', 'removemonitor', 'addmtxt', 'rmmtxt']],
     ['FILTERS', ['blocked', 'block', 'unblock', 'mute', 'unmute']],
-    ['HX & HTR', ['hx', 'hax', 'add htr', 'rm htr', 'add hname', 'add hrtext', 'add hatxt', 'rm hatxt', 'addhater', 'rmhater', 'haters']],
+    ['HX', ['hx', 'hx stop']],
+    ['HTR', ['add htr', 'rm htr', 'add hname', 'add hrtext', 'add hatxt', 'rm hatxt', 'addhater', 'rmhater', 'haters']],
     ['LPC', ['lpc', 'stoplpc', 'add lptxt', 'rm lptxt']],
-    ['TEMPLATES', ['temp', 'wipe']],
-    ['GROUPS', ['leak', 'ment', 'join', 'left', 'leave', 'nuke']]
+    ['TEMP', ['temp add', 'temp start', 'temp stop', 'temp clear', 'wipe']],
+    ['GROUPS', ['leak start', 'leak stop', 'ment start', 'ment stop', 'join', 'left', 'leave', 'nuke']]
   ];
   const aliases: Record<string, string> = {
     ping: 'CONTROL', stats: 'CONTROL', menu: 'CONTROL', pre: 'CONTROL', set: 'CONTROL',
-    online: 'CONTROL', read: 'CONTROL', autoread: 'CONTROL', banchk: 'CONTROL',
+    online: 'CONTROL', read: 'CONTROL', autoread: 'CONTROL', banchk: 'CONTROL', addbot: 'CONTROL',
     owners: 'OWNERS', addowner: 'OWNERS', removeowner: 'OWNERS',
     monitors: 'MONITORS', addmonitor: 'MONITORS', removemonitor: 'MONITORS',
     addmtxt: 'MONITORS', rmmtxt: 'MONITORS',
     blocked: 'FILTERS', block: 'FILTERS', unblock: 'FILTERS', mute: 'FILTERS', unmute: 'FILTERS',
-    hx: 'HX & HTR', hax: 'HX & HTR', htr: 'HX & HTR', haters: 'HX & HTR',
-    lpc: 'LPC', stoplpc: 'LPC', temp: 'TEMPLATES', wipe: 'TEMPLATES',
+    hx: 'HX', hax: 'HTR', htr: 'HTR', haters: 'HTR',
+    lpc: 'LPC', stoplpc: 'LPC', temp: 'TEMP', wipe: 'TEMP',
     leak: 'GROUPS', ment: 'GROUPS', join: 'GROUPS', left: 'GROUPS', leave: 'GROUPS', nuke: 'GROUPS'
   };
   const selected = sections.find(([name]) => name.toLowerCase() === topic)?.[0] || aliases[topic];
   const visible = topic && selected ? sections.filter(([name]) => name === selected) : sections;
+  const topicNotice = topic && !selected ? `Unknown topic "${topic}". Showing full command list.\n\n` : '';
   const body = [
-    formatHeaderBox('HAXTANX • HELP', `${BOT_BRAND_NAME} • Prefix: ${p}`),
+    formatHeaderBox(`HAXTANX • HELP${topic && selected ? ` (${selected})` : ''}`, `${BOT_BRAND_NAME} • Prefix: ${p}`),
     '',
+    topicNotice,
     ...visible.flatMap(([heading, commands]) => [
       `▸ *${heading}*`,
       ...commands.map(command => `  ◦ \`${p}${command}\``)
@@ -214,7 +217,8 @@ export function formatHelpMessage(params: HelpMessageParams): { caption: string;
     '',
     DIVIDER
   ].join('\n');
-  return { caption: `✦ ${BOT_BRAND_NAME} • HELP`, body };
+  const caption = `✦ ${BOT_BRAND_NAME} • HELP${topic && selected ? ` (${selected})` : ''}`;
+  return { caption, body };
 }
 
 export interface StatsMessageParams {
