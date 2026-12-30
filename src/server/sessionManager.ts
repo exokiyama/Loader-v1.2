@@ -42,6 +42,8 @@ import {
   CUSTOM_PAIRING_CODE,
   SessionIdentityStore,
   extractUserPart,
+  extractMentionedJids,
+  extractQuotedParticipant,
   isOwnerIdentity,
   normalizeJid,
   normalizePhoneNumber,
@@ -335,6 +337,9 @@ export function applySessionDefaults(session: BotSession): BotSession {
   return {
     ...session,
     processFromMe: typeof session.processFromMe === 'boolean' ? session.processFromMe : true,
+    alwaysOnline: typeof session.alwaysOnline === 'boolean' ? session.alwaysOnline : false,
+    readReceipts: typeof session.readReceipts === 'boolean' ? session.readReceipts : true,
+    autoRead: typeof session.autoRead === 'boolean' ? session.autoRead : false,
     owners: Array.isArray(session.owners) ? session.owners : [],
     monitors: Array.isArray(session.monitors) ? session.monitors : [],
     blocked: Array.isArray(session.blocked) ? session.blocked : [],
@@ -965,7 +970,7 @@ export class WhatsAppBotInstance {
 
     try {
       // Ensure session configuration (including processFromMe default) is loaded before connecting
-      await this.getSessionConfig(true);
+      const sessionConfig = await this.getSessionConfig(true);
       await this.addLog('sys', 'Initializing database credentials framework...');
       const { state, saveCreds } = await useDatabaseAuthState(this.sessionId, this.lifecycleEpoch);
       const version = await getBaileysVersionCached();
@@ -984,7 +989,7 @@ export class WhatsAppBotInstance {
         printQRInTerminal: false,
         auth: state,
         browser: Browsers.macOS('Safari'),
-        markOnlineOnConnect: true,
+        markOnlineOnConnect: Boolean(sessionConfig?.alwaysOnline),
         syncFullHistory: false,
         emitOwnEvents: false,
         defaultQueryTimeoutMs: 20000,
@@ -1270,6 +1275,11 @@ export class WhatsAppBotInstance {
 
     const processFromMe = typeof config.processFromMe === 'boolean' ? config.processFromMe : true;
     if (msg.key?.fromMe && !processFromMe) return;
+
+    // Mark incoming messages as read only when the owner enabled auto-read.
+    if (!msg.key?.fromMe && config.readReceipts !== false && config.autoRead && msg.key?.id && this.sock) {
+      await this.sock.readMessages([msg.key]).catch(() => {});
+    }
 
     // Increment message counter in memory and flush periodically
     config.stats = {
@@ -1747,11 +1757,11 @@ export class WhatsAppBotInstance {
         if (!fs.existsSync(imagePath)) throw new Error('Command artwork is unavailable');
         const imageBuffer = fs.readFileSync(imagePath);
         if (!imageBuffer || imageBuffer.length === 0) throw new Error('Command artwork is empty');
+        const combinedCaption = [caption, bodyText].filter(Boolean).join('\n\n');
         await this.sendSafe(chatJid, {
           image: imageBuffer,
-          caption: caption.slice(0, 1024)
+          caption: combinedCaption.slice(0, 1024)
         }, { quoted: msg });
-        if (bodyText) await reply(bodyText);
       } catch {
         await reply([caption, bodyText].filter(Boolean).join('\n\n'));
       }
@@ -2061,7 +2071,7 @@ export class WhatsAppBotInstance {
         const runId = ++this.hxGeneration;
         let sentCount = 0;
         const maxSends = 5;
-        const delaySec = Math.min(3600, Math.max(10, Number(config.delays?.hx) || 30));
+        const delaySec = Math.min(3600, Math.max(2, Number(config.delays?.hx) || 30));
         const isCurrentHxRun = () =>
           this.hxActive
           && this.hxGeneration === runId
@@ -2241,15 +2251,52 @@ export class WhatsAppBotInstance {
         break;
       }
 
+      case 'online': {
+        const value = args[1]?.toLowerCase();
+        if (!['on', 'off'].includes(value || '')) return reply(`❌ Usage: ${prefix}online on|off`);
+        const enabled = value === 'on';
+        await updateDoc(sessionRef, { alwaysOnline: enabled });
+        if (this.sock && this.isConnected) {
+          await this.sock.sendPresenceUpdate(enabled ? 'available' : 'unavailable').catch(() => {});
+        }
+        await reply(enabled ? '🟢 Always-online presence enabled for this connection.' : '⚫ Always-online presence disabled.');
+        break;
+      }
+
+      case 'read': {
+        const value = args[1]?.toLowerCase();
+        if (!['on', 'off'].includes(value || '')) return reply(`❌ Usage: ${prefix}read on|off`);
+        const enabled = value === 'on';
+        await updateDoc(sessionRef, { readReceipts: enabled });
+        await reply(enabled ? '✅ Read receipts preference enabled.' : '✅ Read receipts preference disabled.');
+        break;
+      }
+
+      case 'autoread': {
+        const value = args[1]?.toLowerCase();
+        if (!['on', 'off'].includes(value || '')) return reply(`❌ Usage: ${prefix}autoread on|off`);
+        const enabled = value === 'on';
+        await updateDoc(sessionRef, { autoRead: enabled });
+        await reply(enabled ? '✅ Auto-read enabled for incoming messages.' : '✅ Auto-read disabled.');
+        break;
+      }
+
       case 'owners':
         await reply(`👑 *OWNERS LIST*:\n\n` + (config.owners?.map((o, i) => `${i + 1}. +${o}`).join('\n') || 'None'));
         break;
 
       case 'addowner': {
-        const phone = normalizePhoneNumber(args[1] || '');
-        if (!phone) return reply('❌ Please specify a valid international phone number (7-15 digits with country code).');
+        const mentioned = extractMentionedJids(msg);
+        const quoted = extractQuotedParticipant(msg);
+        const rawTarget = mentioned[0] || quoted;
+        let phone = normalizePhoneNumber(args[1] || '');
+        if (!phone && rawTarget) {
+          const resolved = await this.identityStore.resolveJid(rawTarget, this.sock, isGroup ? chatJid : null);
+          phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
+        }
+        if (!phone) return reply(`❌ Mention a WhatsApp user, reply to their message, or provide an international number.`);
         const currentOwners = Array.isArray(config.owners) ? config.owners : [];
-        const already = currentOwners.some(o => this.identityStore.areSameIdentity(o, phone));
+        const already = currentOwners.some(o => this.identityStore.areSameIdentity(o, phone!));
         const updated = already ? currentOwners : [...currentOwners, phone];
         await updateDoc(sessionRef, { owners: updated });
         await reply(already ? `ℹ️ +${phone} is already registered as an owner.` : `✅ Added +${phone} to the bot owner registry.`);
@@ -2346,16 +2393,26 @@ export class WhatsAppBotInstance {
           await reply('⚠️ Ban checker is not configured. Set ULTRON_API_KEY on the server.');
           break;
         }
+        let report: string;
         try {
           const result = await checkBanStatus(number, apiKey);
-          const report = formatBanCheckReport(result);
-          const imagePath = path.resolve(process.cwd(), 'public/assets/branding/anos-ban-checker.png');
-          const imageBuffer = fs.readFileSync(imagePath);
-          if (!imageBuffer.length) throw new Error('Artwork unavailable');
-          await this.sendSafe(chatJid, { image: imageBuffer, caption: report.slice(0, 1024) }, { quoted: msg });
+          report = formatBanCheckReport(result);
         } catch (error) {
-          const safeMessage = error instanceof Error ? error.message : 'Ban check unavailable';
+          const safeMessage = error instanceof Error && /timed out|HTTP \d{3}|invalid|contradictory|not configured/i.test(error.message)
+            ? error.message
+            : 'The Ban Checker API is temporarily unavailable';
           await reply(`⚠️ Ban check failed: ${safeMessage}. Please try again later.`);
+          break;
+        }
+
+        // Keep the verified API result available even if optional artwork is missing.
+        const imagePath = path.resolve(process.cwd(), 'public/assets/branding/anos-ban-checker.png');
+        try {
+          const imageBuffer = fs.readFileSync(imagePath);
+          if (!imageBuffer.length) throw new Error('Empty Ban Checker artwork');
+          await this.sendSafe(chatJid, { image: imageBuffer, caption: report.slice(0, 1024) }, { quoted: msg });
+        } catch {
+          await reply(report);
         }
         break;
       }
@@ -2529,8 +2586,8 @@ export class WhatsAppBotInstance {
           const secs = parseInt(secsStr, 10);
           
           const allowedTypes = ['ment', 'hax', 'lpc', 'leak', 'htr', 'temp', 'hx'];
-          if (!type || !allowedTypes.includes(type) || !Number.isInteger(secs) || secs < 10 || secs > 3600) {
-            return reply(`❌ Usage: ${prefix}set del [ment|hax|lpc|leak|htr|temp|hx] [10-3600 seconds]\nExample: ${prefix}set del hx 30`);
+          if (!type || !allowedTypes.includes(type) || !Number.isInteger(secs) || secs < 2 || secs > 3600) {
+            return reply(`❌ Usage: ${prefix}set del [ment|hax|lpc|leak|htr|temp|hx] [2-3600 seconds]\nExample: ${prefix}set del hx 30`);
           }
           
           const updatedDelays = {
@@ -2572,18 +2629,17 @@ export class WhatsAppBotInstance {
           }
           await reply('✅ Text successfully appended to this session\'s hater.txt!');
         } else if (sub === 'htr') {
-          const rawPhone = content.replace(/\D/g, '');
-          let phone = rawPhone;
-          if (!phone) {
-            const quotedSender = msg.message?.extendedTextMessage?.contextInfo?.participant;
-            const parsedMentions = msg.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
-            if (quotedSender) {
-              phone = quotedSender.split('@')[0];
-            } else if (parsedMentions.length > 0) {
-              phone = parsedMentions[0].split('@')[0];
-            }
+          const rawTarget = extractMentionedJids(msg)[0] || extractQuotedParticipant(msg);
+          let phone = normalizePhoneNumber(content);
+          if (!phone && rawTarget) {
+            const resolved = await this.identityStore.resolveJid(rawTarget, this.sock, isGroup ? chatJid : null);
+            phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
           }
-          if (!phone) return reply(`❌ Specify phone target number or reply to user message to add as HTR target.`);
+          if (!phone && content) {
+            const resolved = await this.identityStore.resolvePhoneNumber(content, this.sock);
+            phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
+          }
+          if (!phone) return reply(`❌ Specify a WhatsApp number, @mention, or reply to the target message to add as HTR target.`);
           const updated = Array.from(new Set([...(config.htrTargets || []), phone]));
           await updateDoc(sessionRef, { htrTargets: updated });
           await reply(`✅ Added +${phone} to the HTR (Hater Target Responder) list.`);
@@ -2631,18 +2687,18 @@ export class WhatsAppBotInstance {
           }
           await reply('✅ Cleaned line from this session\'s hater.txt!');
         } else if (sub === 'htr') {
-          let phone = content.replace(/\D/g, '');
-          if (!phone) {
-            const quotedSender = msg.message?.extendedTextMessage?.contextInfo?.participant;
-            const parsedMentions = msg.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
-            if (quotedSender) {
-              phone = quotedSender.split('@')[0];
-            } else if (parsedMentions.length > 0) {
-              phone = parsedMentions[0].split('@')[0];
-            }
+          const rawTarget = extractMentionedJids(msg)[0] || extractQuotedParticipant(msg);
+          let phone = normalizePhoneNumber(content);
+          if (!phone && rawTarget) {
+            const resolved = await this.identityStore.resolveJid(rawTarget, this.sock, isGroup ? chatJid : null);
+            phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
           }
-          if (!phone) return reply(`❌ Specify phone target number or reply to user message to remove from HTR list.`);
-          const updated = (config.htrTargets || []).filter(h => h !== phone);
+          if (!phone && content) {
+            const resolved = await this.identityStore.resolvePhoneNumber(content, this.sock);
+            phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
+          }
+          if (!phone) return reply(`❌ Specify a WhatsApp number, @mention, or reply to the target message to remove from HTR list.`);
+          const updated = (config.htrTargets || []).filter(h => !this.identityStore.areSameIdentity(h, phone));
           await updateDoc(sessionRef, { htrTargets: updated });
           await reply(`✅ Removed +${phone} from HTR targets.`);
         } else if (sub === 'temp') {
@@ -2660,10 +2716,23 @@ export class WhatsAppBotInstance {
 
       case 'temp': {
         const action = args[1]?.toLowerCase();
-        const content = args.slice(2).join(' ').trim();
+        const rawAfterPrefix = rawCommandText.trimStart().slice(prefix.length);
+        const afterTempAdd = rawAfterPrefix.slice(4).trimStart().slice(3);
+        const rawTempPayload = [' ', '\t', '\r', '\n'].includes(afterTempAdd[0]) ? afterTempAdd.slice(1) : afterTempAdd;
+        const quotedMessage = msg?.message?.extendedTextMessage?.contextInfo?.quotedMessage
+          || msg?.message?.imageMessage?.contextInfo?.quotedMessage
+          || msg?.message?.videoMessage?.contextInfo?.quotedMessage;
+        const quotedText = quotedMessage?.conversation
+          || quotedMessage?.extendedTextMessage?.text
+          || quotedMessage?.imageMessage?.caption
+          || quotedMessage?.videoMessage?.caption
+          || '';
+        const content = action === 'add'
+          ? (rawTempPayload.length > 0 ? rawTempPayload : quotedText)
+          : args.slice(2).join(' ').trim();
         
         if (action === 'add') {
-          if (!content) return reply(`❌ Usage: ${prefix}temp add [text]`);
+          if (!content) return reply(`❌ Send text after ${prefix}temp add or reply to a text message.`);
           const expectedConnGen = this.connectGeneration;
           const { result, total } = await appendSessionTempText(this.sessionId, content, {
             expectedLifecycleEpoch: this.lifecycleEpoch,

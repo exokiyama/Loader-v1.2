@@ -154,11 +154,17 @@ export function formatMenuMessage(params: MenuMessageParams): { caption: string;
     `  ◦ \`${p}help [topic]\` — Command guide`,
     `  ◦ \`${p}ping\` — Live status & latency`,
     `  ◦ \`${p}stats\` — Session metrics`,
+    `  ◦ \`${p}banchk <number>\` — WhatsApp ban status check`,
     `  ◦ \`${p}pre <char>\` — Change prefix`,
+    `  ◦ \`${p}online on|off\` — Always-online presence`,
+    `  ◦ \`${p}read on|off\` — Read receipts permission`,
+    `  ◦ \`${p}autoread on|off\` — Auto-mark incoming messages as read`,
     `  ◦ \`${p}stopall\` — Stop active loops`,
     '',
     '▸ *OWNERS & FILTERS*',
-    `  ◦ \`${p}owners\` • \`${p}addowner\` • \`${p}removeowner\``,
+    `  ◦ \`${p}owners\``,
+    `  ◦ \`${p}addowner\``,
+    `  ◦ \`${p}removeowner\``,
     `  ◦ \`${p}blocked\` • \`${p}block\` • \`${p}unblock\``,
     `  ◦ \`${p}mute\` • \`${p}unmute\``,
     '',
@@ -185,7 +191,7 @@ export function formatMenuMessage(params: MenuMessageParams): { caption: string;
 export interface HelpMessageParams {
   prefix: string;
   topic?: string;
-  maxLpcTargets: number;
+  maxLpcTargets?: number;
 }
 
 export function formatHelpMessage(params: HelpMessageParams): { caption: string; body: string } {
@@ -200,15 +206,18 @@ export function formatHelpMessage(params: HelpMessageParams): { caption: string;
       `  ◦ \`${p}ping\` — Check status & handler latency`,
       `  ◦ \`${p}stats\` — View live session statistics`,
       `  ◦ \`${p}pre <char>\` — Change command prefix (1–2 chars)`,
-      `  ◦ \`${p}set del <type> <sec>\` — Delay [ment|hax|lpc|leak|htr|temp|hx] (10–3600s)`,
+      `  ◦ \`${p}set del <type> <sec>\` — Delay [ment|hax|lpc|leak|htr|temp|hx] (2–3600s)`,
       `  ◦ \`${p}stopall\` — Stop every active loop in this session`,
+      `  ◦ \`${p}online on|off\` — Always-online presence`,
+      `  ◦ \`${p}read on|off\` — Read receipts permission`,
+      `  ◦ \`${p}autoread on|off\` — Auto-mark incoming messages as read`,
       `  ◦ \`${p}addbot <phone>\` — Provision a new bot node`
     ],
     owners: [
       '▸ *OWNERSHIP & ACCESS*',
       `  ◦ \`${p}owners\` — List registered bot owners`,
-      `  ◦ \`${p}addowner <phone>\` — Register an owner number`,
-      `  ◦ \`${p}removeowner <phone>\` — Remove an owner number`
+      `  ◦ \`${p}addowner\` — Register mentioned/replied user or supplied number`,
+      `  ◦ \`${p}removeowner\` — Remove owner by number`
     ],
     monitors: [
       '▸ *MONITORS & AUTO-REPLY*',
@@ -229,8 +238,8 @@ export function formatHelpMessage(params: HelpMessageParams): { caption: string;
     hx: [
       '▸ *HX CUSTOM MESSAGE*',
       `  ◦ \`${p}hx <text>\` — Send custom message (max 5 sends, configurable interval)`,
-      `  ◦ \`${p}hx stop\` — Stop active HX loop (60s restart cooldown)`,
-      `  ◦ \`${p}set del hx <seconds>\` — Configure HX interval (10–3600s)`
+      `  ◦ \`${p}hx stop\` — Stop active HX loop`,
+      `  ◦ \`${p}set del hx <seconds>\` — Configure HX interval (2–3600s)`
     ],
     htr: [
       '▸ *HTR & HATERS*',
@@ -244,10 +253,14 @@ export function formatHelpMessage(params: HelpMessageParams): { caption: string;
     ],
     lpc: [
       '▸ *LPC (VERIFIED ONE-TIME MENTION)*',
-      `  ◦ \`${p}lpc @user\` — Single rate-limited mention (max ${params.maxLpcTargets} targets)`,
+      `  ◦ \`${p}lpc @user\` — Single rate-limited mention (max ${params.maxLpcTargets ?? 5} targets)`,
       `  ◦ \`${p}stoplpc\` / \`${p}stopall\` — Cancel pending LPC lookup`,
       `  ◦ \`${p}add lptxt <text>\` — Append line to this session's lpc.txt`,
       `  ◦ \`${p}rm lptxt <text>\` — Remove exact line from lpc.txt`
+    ],
+    banchk: [
+      '▸ *WHATSAPP BAN CHECKER*',
+      `  ◦ \`${p}banchk <number>\` — Check WhatsApp ban status`
     ],
     temp: [
       '▸ *TEMP TEMPLATES & WIPE*',
@@ -289,6 +302,7 @@ export function formatHelpMessage(params: HelpMessageParams): { caption: string;
     hater: 'htr',
     haters: 'htr',
     hax: 'htr',
+    banchk: 'banchk',
     wipe: 'temp',
     leak: 'groups',
     ment: 'groups',
@@ -322,6 +336,8 @@ export function formatHelpMessage(params: HelpMessageParams): { caption: string;
     '',
     ...topics.filters,
     '',
+    ...topics.banchk,
+    '',
     ...topics.hx,
     '',
     ...topics.htr,
@@ -345,7 +361,7 @@ export function formatHelpMessage(params: HelpMessageParams): { caption: string;
       topicHint + allSections.join('\n'),
       '',
       DIVIDER,
-      `Tip: Send \`${p}help <topic>\` (control, owners, monitors, filters, hx, htr, lpc, temp, groups).`
+      `Tip: Send \`${p}help <topic>\` (control, owners, monitors, filters, banchk, hx, htr, lpc, temp, groups).`
     ].join('\n')
   };
 }
