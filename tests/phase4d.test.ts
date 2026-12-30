@@ -16,6 +16,8 @@ function hashGlobalDataFiles(): Record<string, string> {
   const hashes: Record<string, string> = {};
   for (const name of TEMPLATE_FILES) {
     const filePath = path.join(process.cwd(), 'data', name);
+    // Default templates are user-provided and may be absent in a clean checkout.
+    if (!fs.existsSync(filePath)) continue;
     hashes[name] = crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
   }
   return hashes;
