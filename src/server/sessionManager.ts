@@ -1122,7 +1122,8 @@ export class WhatsAppBotInstance {
             this.reconnectAttempts = 0;
             this.identityStore.clear();
             this.emitStatus('Disconnected', reason);
-            await this.updateConfigFields({ status: 'Disconnected', errorReason: reason }, generation).catch(() => {});
+            const disconnectedAt = Date.now();
+            await this.updateConfigFields({ status: 'Disconnected', errorReason: reason, disconnectedAt, cleanupAfter: disconnectedAt + 12 * 60 * 60 * 1000 }, generation).catch(() => {});
             await this.addLog('error', 'Session logged out from device. Auto-reconnect halted.');
             if (generation !== this.connectGeneration || this.isLifecycleBlocked()) return;
             this.shutdown(false);

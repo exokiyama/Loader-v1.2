@@ -18,6 +18,7 @@ interface LogTerminalProps {
 
 export const LogTerminal: React.FC<LogTerminalProps> = ({ sessionId, isConnected }) => {
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [isExpanded, setIsExpanded] = useState(false);
   const [isLoadingLogs, setIsLoadingLogs] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedLevel, setSelectedLevel] = useState<string>('all');
@@ -29,6 +30,7 @@ export const LogTerminal: React.FC<LogTerminalProps> = ({ sessionId, isConnected
 
   // Load initial snapshot logs
   useEffect(() => {
+    if (!isExpanded) return;
     let active = true;
     setIsLoadingLogs(true);
     setLogs([]);
@@ -53,11 +55,11 @@ export const LogTerminal: React.FC<LogTerminalProps> = ({ sessionId, isConnected
     return () => {
       active = false;
     };
-  }, [sessionId]);
+  }, [sessionId, isExpanded]);
 
   // Stream real-time logs over WebSocket with reconnect
   useEffect(() => {
-    if (!isLive) return;
+    if (!isExpanded || !isLive) return;
 
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${window.location.host}`;
@@ -81,7 +83,7 @@ export const LogTerminal: React.FC<LogTerminalProps> = ({ sessionId, isConnected
             const log = parsed.data as LogEntry;
             setLogs((prev) => {
               const merged = [...prev, log];
-              return merged.length > 100 ? merged.slice(merged.length - 100) : merged;
+              return merged.length > 50 ? merged.slice(merged.length - 50) : merged;
             });
           } else if (parsed.type === 'error' && parsed.error) {
             setStreamError(String(parsed.error));
@@ -105,7 +107,7 @@ export const LogTerminal: React.FC<LogTerminalProps> = ({ sessionId, isConnected
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [sessionId, isLive]);
+  }, [sessionId, isLive, isExpanded]);
 
   useEffect(() => {
     if (stickToBottomRef.current && terminalEndRef.current) {
@@ -139,7 +141,7 @@ export const LogTerminal: React.FC<LogTerminalProps> = ({ sessionId, isConnected
   });
 
   return (
-    <div className="flex h-[520px] flex-col overflow-hidden rounded-2xl border border-edge bg-charcoal shadow-xl">
+    <div className={`flex flex-col overflow-hidden rounded-2xl border border-edge bg-charcoal shadow-xl ${isExpanded ? "h-[420px]" : "h-auto"}`}>
       {/* Terminal Header */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-edge bg-obsidian/90 px-4 py-3">
         <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-zinc-200 select-none">
@@ -148,13 +150,13 @@ export const LogTerminal: React.FC<LogTerminalProps> = ({ sessionId, isConnected
               isConnected ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]' : 'bg-zinc-600'
             }`}
           />
-          <span>Live Log Terminal</span>
+          <button type="button" onClick={() => setIsExpanded(value => !value)} aria-expanded={isExpanded} className="cursor-pointer">Live Log Terminal <span className="ml-2 text-[10px] normal-case text-violet-300">{isExpanded ? 'Hide logs' : 'Show logs'}</span></button>
           <span className="font-mono text-[10px] font-medium text-zinc-500 tabular-nums">
             ({filteredLogs.length === logs.length ? logs.length : `${filteredLogs.length}/${logs.length}`})
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className={`flex flex-wrap items-center gap-2 ${isExpanded ? "" : "hidden"}`}>
           <select
             aria-label="Filter logs by level"
             value={selectedLevel}
@@ -208,7 +210,7 @@ export const LogTerminal: React.FC<LogTerminalProps> = ({ sessionId, isConnected
         </div>
       </div>
 
-      {streamError && (
+      {isExpanded && streamError && (
         <div
           role="alert"
           className="flex items-start gap-2 border-b border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-[11px] text-rose-200"
@@ -222,7 +224,7 @@ export const LogTerminal: React.FC<LogTerminalProps> = ({ sessionId, isConnected
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
-        className="hx-scrollbar flex-1 overflow-y-auto bg-[#06050a] p-4 font-mono text-[11px] leading-relaxed space-y-1.5"
+        className={`hx-scrollbar flex-1 overflow-y-auto bg-[#06050a] p-4 font-mono text-[11px] leading-relaxed space-y-1.5 ${isExpanded ? "" : "hidden"}`}
       >
         <div className="border-b border-edge pb-2 mb-2 text-[10px] text-zinc-500">
           Commands executed in WhatsApp (such as %menu, %help, %stats, %ping) stream here in real time.
@@ -241,7 +243,7 @@ export const LogTerminal: React.FC<LogTerminalProps> = ({ sessionId, isConnected
         )}
 
         {!isLoadingLogs &&
-          filteredLogs.map((log) => (
+          filteredLogs.slice(-50).map((log) => (
             <div
               key={log.id}
               className="group flex items-start gap-1.5 rounded-md px-1.5 py-0.5 transition-colors hover:bg-charcoal/80"

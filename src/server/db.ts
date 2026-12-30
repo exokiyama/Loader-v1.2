@@ -1596,10 +1596,14 @@ export async function updateSessionTemplateLines(
  * Permanently and atomically removes a bot session along with all associated
  * Baileys credentials, Signal keys, and session logs.
  */
-export async function deleteSession(sessionId: string): Promise<boolean> {
+export async function deleteSession(sessionId: string, expectedCleanupAfter?: number): Promise<boolean> {
   sessionDeleting.add(sessionId);
   try {
     return await withSessionWriteLock(sessionId, async () => {
+      if (expectedCleanupAfter !== undefined) {
+        const current = await getSessionUnlocked(sessionId);
+        if (!current || current.status !== 'Disconnected' || current.cleanupAfter !== expectedCleanupAfter || current.cleanupAfter > Date.now()) return false;
+      }
       const hasPrevEpoch = sessionLifecycleEpochs.has(sessionId);
       const prevEpoch = sessionLifecycleEpochs.get(sessionId) ?? 0;
       const nextEpoch = prevEpoch + 1;
@@ -1888,33 +1892,24 @@ export async function getLogs(sessionId: string, limitAmount = 50): Promise<LogE
   }
 }
 
-export async function addLog(
-  sessionId: string,
-  entry: LogEntry,
-  expectedLifecycleEpoch?: number
-): Promise<void> {
-  return withSessionWriteLock(sessionId, async () => {
-    if (sessionDeleting.has(sessionId) || isLifecycleStale(sessionId, expectedLifecycleEpoch)) {
-      return;
-    }
-    if (pgPool) {
-      await withRetry(
-        () => pgPool!.query(
-          'INSERT INTO bot_logs (id, session_id, level, message, timestamp) VALUES ($1, $2, $3, $4, $5)',
-          [entry.id, sessionId, entry.level, entry.message, entry.timestamp]
-        ),
-        'addLog',
-        3,
-        () => !sessionDeleting.has(sessionId) && !isLifecycleStale(sessionId, expectedLifecycleEpoch)
-      );
-      return;
-    }
+export const SESSION_DISCONNECT_RETENTION_MS = 12 * 60 * 60 * 1000;
+export const SESSION_LOG_RETENTION_MS = 12 * 60 * 60 * 1000;
+export const MAX_SESSION_LOGS = 100;
 
+export async function addLog(sessionId: string, entry: LogEntry, expectedLifecycleEpoch?: number): Promise<void> {
+  if (entry.level === 'msg') return;
+  return withSessionWriteLock(sessionId, async () => {
+    if (sessionDeleting.has(sessionId) || isLifecycleStale(sessionId, expectedLifecycleEpoch)) return;
+    const cutoff = Date.now() - SESSION_LOG_RETENTION_MS;
+    if (pgPool) {
+      await withRetry(async () => {
+        await pgPool!.query('INSERT INTO bot_logs (id, session_id, level, message, timestamp) VALUES ($1, $2, $3, $4, $5)', [entry.id, sessionId, entry.level, entry.message, entry.timestamp]);
+        await pgPool!.query(`DELETE FROM bot_logs WHERE session_id = $1 AND (timestamp < $2 OR id NOT IN (SELECT id FROM bot_logs WHERE session_id = $1 ORDER BY timestamp DESC LIMIT $3))`, [sessionId, cutoff, MAX_SESSION_LOGS]);
+      }, 'addLog', 3, () => !sessionDeleting.has(sessionId) && !isLifecycleStale(sessionId, expectedLifecycleEpoch));
+      return;
+    }
     const previous = localDb.bot_logs[sessionId] ? [...localDb.bot_logs[sessionId]] : undefined;
-    if (!localDb.bot_logs[sessionId]) localDb.bot_logs[sessionId] = [];
-    const list = localDb.bot_logs[sessionId];
-    list.push(entry);
-    if (list.length > 100) localDb.bot_logs[sessionId] = list.slice(-100);
+    localDb.bot_logs[sessionId] = [...(localDb.bot_logs[sessionId] || []), entry].filter(x => x.timestamp >= cutoff).sort((a,b) => a.timestamp-b.timestamp).slice(-MAX_SESSION_LOGS);
     if (!saveLocalDb()) {
       if (previous) localDb.bot_logs[sessionId] = previous;
       else delete localDb.bot_logs[sessionId];
@@ -1923,6 +1918,24 @@ export async function addLog(
   });
 }
 
+export async function pruneSessionLogs(now = Date.now()): Promise<void> {
+  const cutoff = now - SESSION_LOG_RETENTION_MS;
+  if (pgPool) {
+    await withRetry(() => pgPool!.query(`DELETE FROM bot_logs WHERE timestamp < $1 OR id IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY timestamp DESC) AS position FROM bot_logs) ranked WHERE position > $2)`, [cutoff, MAX_SESSION_LOGS]), 'pruneSessionLogs');
+    return;
+  }
+  const previous = localDb.bot_logs;
+  const next: Record<string, LogEntry[]> = {};
+  for (const [id, entries] of Object.entries(previous)) {
+    const kept = entries.filter(x => x.timestamp >= cutoff).sort((a,b) => a.timestamp-b.timestamp).slice(-MAX_SESSION_LOGS);
+    if (kept.length) next[id] = kept;
+  }
+  localDb.bot_logs = next;
+  if (!saveLocalDb()) {
+    localDb.bot_logs = previous;
+    throw new Error('Failed to persist session log retention cleanup');
+  }
+}
 export async function clearLogs(sessionId: string): Promise<void> {
   if (pgPool) {
     await withRetry(
