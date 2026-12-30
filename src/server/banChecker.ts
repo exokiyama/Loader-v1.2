@@ -75,7 +75,7 @@ export async function checkBanStatus(
 export function formatBanCheckReport(result: BanCheckResult): string {
   const lines = [
     '✦ 𝑯𝑨𝑿𝑻𝑨𝑵𝑿 𝑩𝑨𝑵 𝑪𝑯𝑬𝑪𝑲𝑬𝑹',
-    '❖ 𝑯𝑨𝑿𝑻𝑨𝑵𝑿',
+    '◈ Owner: 𝑯𝑨𝑿𝑻𝑨𝑵𝑿',
     '',
     `◈ Number  •  ${result.number}`,
     `◈ WhatsApp Status  •  ${result.status}`,
