@@ -57,17 +57,23 @@ export const KNOWN_COMMANDS = [
   'wipe'
 ] as const;
 
-const DIVIDER = '━━━━━━━━━━━━━━━━━━━━';
+const DIVIDER = '✧･ﾟ: *✧･ﾟ:*';
 
 export function formatHeaderBox(title: string, subtitle?: string): string {
-  const lines = [
-    `╭━━〔 ${title} 〕━━╮`
-  ];
-  if (subtitle) {
-    lines.push(`┃ ${subtitle}`);
-  }
-  lines.push('╰━━━━━━━━━━━━━━━━━━╯');
-  return lines.join('\n');
+  return [
+    `✦ 𝑯𝑨𝑿𝑻𝑨𝑵𝑿 ･ﾟ✧ ${title}`,
+    ...(subtitle ? [`❖ ${subtitle}`] : [])
+  ].join('\n');
+}
+
+function stylizeCommand(value: string): string {
+  return Array.from(value).map(char => {
+    const code = char.charCodeAt(0);
+    if (code >= 65 && code <= 90) return String.fromCodePoint(0x1D400 + code - 65);
+    if (code >= 97 && code <= 122) return String.fromCodePoint(0x1D41A + code - 97);
+    if (code >= 48 && code <= 57) return String.fromCodePoint(0x1D7CE + code - 48);
+    return char;
+  }).join('');
 }
 
 export function formatUptime(startMs: number, nowMs = Date.now()): string {
@@ -130,8 +136,8 @@ export function formatPingCard(params: PingCardParams): string {
   return [
     formatHeaderBox('HAXTANX • PING', `${BOT_BRAND_NAME}`),
     '',
-    `✦ Status: *${statusLabel}*`,
-    `✦ Latency: *${safeLatency} ms*`,
+    `✦ Status: 𝐒𝐓𝐀𝐓𝐔𝐒 • ${statusLabel}`,
+    `✦ Latency: ${safeLatency} ms`,
     `✦ Session: ${params.sessionName} (${params.sessionId})`,
     `✦ Mode: ${params.mode.toUpperCase()} • Prefix: \`${params.prefix}\``,
     `✦ Active loops: ${params.activeLoops}`,
@@ -164,7 +170,7 @@ export function formatMenuMessage(params: MenuMessageParams): { caption: string;
     '',
     ...sections.flatMap(([heading, commands]) => [
       `▸ *${heading}*`,
-      ...commands.map(command => `  ◦ \`${p}${command}\``)
+      ...commands.map(command => `  ✧ ${p}${stylizeCommand(command)}`)
     ]),
     '',
     DIVIDER
@@ -212,7 +218,7 @@ export function formatHelpMessage(params: HelpMessageParams): { caption: string;
     topicNotice,
     ...visible.flatMap(([heading, commands]) => [
       `▸ *${heading}*`,
-      ...commands.map(command => `  ◦ \`${p}${command}\``)
+      ...commands.map(command => `  ✧ ${p}${stylizeCommand(command)}`)
     ]),
     '',
     DIVIDER
@@ -252,19 +258,19 @@ export function formatStatsMessage(params: StatsMessageParams): { caption: strin
   const body = [
     formatHeaderBox('HAXTANX • STATS', `${params.sessionName} (${params.sessionId})`),
     '',
-    `✦ Status: *${status}* • Mode: ${params.mode.toUpperCase()}`,
-    `✦ Prefix: \`${params.prefix}\` • Uptime: *${uptime}*`,
+    `✦ Status: ${status} • Mode: ${params.mode.toUpperCase()}`,
+    `✦ Prefix: ${params.prefix} • Uptime: ${uptime}`,
     '',
     '▸ *TRAFFIC*',
-    `  ◦ Messages received: *${params.msgs}*`,
-    `  ◦ Replies dispatched: *${params.replies}*`,
-    `  ◦ Commands processed: *${params.cmds}*`,
+    `  ✧ Messages received: ${params.msgs}`,
+    `  ✧ Replies dispatched: ${params.replies}`,
+    `  ✧ Commands processed: ${params.cmds}`,
     '',
     '▸ *SESSION STATE*',
-    `  ◦ Active loops: *${params.activeLoops}*`,
-    `  ◦ Owners registered: *${params.ownersCount}*`,
-    `  ◦ Cached replies: *${params.textsCount}*`,
-    `  ◦ Haters listed: *${params.hatersCount}*`,
+    `  ✧ Active loops: ${params.activeLoops}`,
+    `  ✧ Owners registered: ${params.ownersCount}`,
+    `  ✧ Cached replies: ${params.textsCount}`,
+    `  ✧ Haters listed: ${params.hatersCount}`,
     DIVIDER
   ].join('\n');
 
@@ -282,9 +288,9 @@ export function formatUnknownCommandMessage(
     formatHeaderBox('UNKNOWN COMMAND', BOT_BRAND_NAME),
     '',
     `✗ Unrecognized: \`${entered.trim().slice(0, 64)}\``,
-    ...(suggestion ? [`✦ Did you mean: \`${p}${suggestion}\`?`] : []),
+    ...(suggestion ? [`✦ Did you mean: ${p}${stylizeCommand(suggestion)}?`] : []),
     '',
-    `Quick commands: \`${p}menu\` • \`${p}help\` • \`${p}stats\` • \`${p}ping\` • \`${p}stopall\``,
+    `Quick commands: ${p}${stylizeCommand('menu')} ･ ${p}${stylizeCommand('help')} ･ ${p}${stylizeCommand('stats')} ･ ${p}${stylizeCommand('ping')} ･ ${p}${stylizeCommand('stopall')}`,
     DIVIDER
   ];
   return lines.join('\n');
