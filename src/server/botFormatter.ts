@@ -2,13 +2,16 @@ export const BOT_BRAND_NAME = 'HAXTANX-LOADER V1.2';
 
 export const BRANDING_ARTWORK_PATHS = [
   'public/assets/branding/zoro-accent.webp',
-  'public/assets/branding/yuji-accent.webp'
+  'public/assets/branding/yuji-accent.webp',
+  'public/assets/branding/toji-hero.webp'
 ] as const;
 
 export const KNOWN_COMMANDS = [
   'add',
   'addbot',
   'addhatxt',
+  'addtext',
+  'banchk',
   'addhater',
   'addmtxt',
   'addmonitor',
@@ -36,6 +39,7 @@ export const KNOWN_COMMANDS = [
   'removemonitor',
   'rm',
   'rmhatxt',
+  'rmtext',
   'rmhater',
   'rmmtxt',
   'rmtext',

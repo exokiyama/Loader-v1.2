@@ -56,6 +56,7 @@ import {
   formatStatsMessage,
   formatUnknownCommandMessage
 } from './botFormatter.js';
+import { checkBanStatus, formatBanCheckReport, normalizeBanCheckNumber } from './banChecker.js';
 
 // Local DB wrapper matching existing session/log helper signatures
 const db = {};
@@ -1736,7 +1737,7 @@ export class WhatsAppBotInstance {
     };
 
     const replyWithBrandingImage = async (caption: string, bodyText?: string) => {
-      const nextIndex = this.lastCommandImageIndex === 0 ? 1 : 0;
+      const nextIndex = (this.lastCommandImageIndex + 1) % BRANDING_ARTWORK_PATHS.length;
       this.lastCommandImageIndex = nextIndex;
       const candidatePath = BRANDING_ARTWORK_PATHS[nextIndex] || BRANDING_ARTWORK_PATHS[0];
       const imagePath = path.resolve(process.cwd(), candidatePath);
@@ -1929,6 +1930,7 @@ export class WhatsAppBotInstance {
         break;
       }
 
+      case 'addhatxt':
       case 'addtext': {
         const content = args.slice(1).join(' ').trim();
         if (!content) return reply('❌ Please specify text content to append.');
@@ -1944,6 +1946,7 @@ export class WhatsAppBotInstance {
         break;
       }
 
+      case 'rmhatxt':
       case 'rmtext': {
         const content = args.slice(1).join(' ').trim();
         if (!content) return reply('❌ Please specify exact text to remove from hater.txt.');
@@ -2327,6 +2330,32 @@ export class WhatsAppBotInstance {
         const updated = (config.blocked || []).filter(o => o !== phone);
         await updateDoc(sessionRef, { blocked: updated });
         await reply(`✅ Unblocked +${phone}.`);
+        break;
+      }
+
+      case 'banchk': {
+        const rawNumber = args.slice(1).join('').trim();
+        const number = normalizeBanCheckNumber(rawNumber);
+        if (!number) {
+          await reply('乂 𝑯𝑨𝑿𝑻𝑨𝑵𝑿 𝑩𝑨𝑵 𝑪𝑯𝑬𝑪𝑲𝑬𝑹\nUsage: %banchk <number>\nExample: %banchk 923001234567');
+          break;
+        }
+        const apiKey = process.env.ULTRON_API_KEY?.trim();
+        if (!apiKey) {
+          await reply('⚠️ Ban checker is not configured. Set ULTRON_API_KEY on the server.');
+          break;
+        }
+        try {
+          const result = await checkBanStatus(number, apiKey);
+          const report = formatBanCheckReport(result);
+          const imagePath = path.resolve(process.cwd(), 'public/assets/branding/anos-ban-checker.png');
+          const imageBuffer = fs.readFileSync(imagePath);
+          if (!imageBuffer.length) throw new Error('Artwork unavailable');
+          await this.sendSafe(chatJid, { image: imageBuffer, caption: report.slice(0, 1024) }, { quoted: msg });
+        } catch (error) {
+          const safeMessage = error instanceof Error ? error.message : 'Ban check unavailable';
+          await reply(`⚠️ Ban check failed: ${safeMessage}. Please try again later.`);
+        }
         break;
       }
 

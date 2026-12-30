@@ -661,16 +661,15 @@ export function sanitizeSessionUpdateFields(raw: unknown): Partial<BotSession> |
       if (!Number.isFinite(num)) return fallback;
       return Math.min(max, Math.max(min, Math.round(num)));
     };
-    const nextDelays: BotSession['delays'] = {
-      ment: clamp(d.ment, 1, 300, 10),
-      leak: clamp(d.leak, 1, 600, 30)
-    };
+    const nextDelays: Partial<BotSession['delays']> = {};
+    if (d.ment !== undefined) nextDelays.ment = clamp(d.ment, 1, 300, 10);
+    if (d.leak !== undefined) nextDelays.leak = clamp(d.leak, 1, 600, 30);
     if (d.hax !== undefined) nextDelays.hax = clamp(d.hax, 1, 300, 12);
     if (d.lpc !== undefined) nextDelays.lpc = clamp(d.lpc, 1, 300, 10);
     if (d.htr !== undefined) nextDelays.htr = clamp(d.htr, 1, 120, 2);
     if (d.temp !== undefined) nextDelays.temp = clamp(d.temp, 1, 300, 5);
     if (d.hx !== undefined) nextDelays.hx = clamp(d.hx, 10, 3600, 30);
-    clean.delays = nextDelays;
+    clean.delays = nextDelays as BotSession['delays'];
   }
 
   if (input.allowedGroups === null) {

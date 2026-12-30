@@ -112,6 +112,10 @@ test('Phase 6: unknown command suggests closest match and all branding artwork e
   assert.ok(KNOWN_COMMANDS.includes('hax'));
   assert.ok(KNOWN_COMMANDS.includes('stop'));
   assert.ok(KNOWN_COMMANDS.includes('stoplpc'));
+  assert.ok(KNOWN_COMMANDS.includes('banchk'));
+  assert.ok(KNOWN_COMMANDS.includes('addtext'));
+  assert.ok(KNOWN_COMMANDS.includes('rmtext'));
+  assert.ok(BRANDING_ARTWORK_PATHS.includes('public/assets/branding/toji-hero.webp' as any));
 
   const unknown = formatUnknownCommandMessage('%pign', 'pign', '%');
   assert.ok(unknown.includes('Did you mean: `%ping`?'));
