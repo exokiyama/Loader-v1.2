@@ -2398,7 +2398,7 @@ export class WhatsAppBotInstance {
           const result = await checkBanStatus(number, apiKey);
           report = formatBanCheckReport(result);
         } catch (error) {
-          const safeMessage = error instanceof Error && /timed out|HTTP \\d{3}|invalid|contradictory|not configured/i.test(error.message)
+          const safeMessage = error instanceof Error && /timed out|HTTP \d{3}|invalid|contradictory|not configured/i.test(error.message)
             ? error.message
             : 'The Ban Checker API is temporarily unavailable';
           await reply(`⚠️ Ban check failed: ${safeMessage}. Please try again later.`);
