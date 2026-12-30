@@ -2581,18 +2581,17 @@ export class WhatsAppBotInstance {
           }
           await reply('✅ Text successfully appended to this session\'s hater.txt!');
         } else if (sub === 'htr') {
-          const rawPhone = content.replace(/\D/g, '');
-          let phone = rawPhone;
-          if (!phone) {
-            const quotedSender = msg.message?.extendedTextMessage?.contextInfo?.participant;
-            const parsedMentions = msg.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
-            if (quotedSender) {
-              phone = quotedSender.split('@')[0];
-            } else if (parsedMentions.length > 0) {
-              phone = parsedMentions[0].split('@')[0];
-            }
+          const rawTarget = extractMentionedJids(msg)[0] || extractQuotedParticipant(msg);
+          let phone = normalizePhoneNumber(content);
+          if (!phone && rawTarget) {
+            const resolved = await this.identityStore.resolveJid(rawTarget, this.sock, isGroup ? chatJid : null);
+            phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
           }
-          if (!phone) return reply(`❌ Specify phone target number or reply to user message to add as HTR target.`);
+          if (!phone && content) {
+            const resolved = await this.identityStore.resolvePhoneNumber(content, this.sock);
+            phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
+          }
+          if (!phone) return reply(`❌ Specify a WhatsApp number, @mention, or reply to the target message to add as HTR target.`);
           const updated = Array.from(new Set([...(config.htrTargets || []), phone]));
           await updateDoc(sessionRef, { htrTargets: updated });
           await reply(`✅ Added +${phone} to the HTR (Hater Target Responder) list.`);
@@ -2640,18 +2639,18 @@ export class WhatsAppBotInstance {
           }
           await reply('✅ Cleaned line from this session\'s hater.txt!');
         } else if (sub === 'htr') {
-          let phone = content.replace(/\D/g, '');
-          if (!phone) {
-            const quotedSender = msg.message?.extendedTextMessage?.contextInfo?.participant;
-            const parsedMentions = msg.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
-            if (quotedSender) {
-              phone = quotedSender.split('@')[0];
-            } else if (parsedMentions.length > 0) {
-              phone = parsedMentions[0].split('@')[0];
-            }
+          const rawTarget = extractMentionedJids(msg)[0] || extractQuotedParticipant(msg);
+          let phone = normalizePhoneNumber(content);
+          if (!phone && rawTarget) {
+            const resolved = await this.identityStore.resolveJid(rawTarget, this.sock, isGroup ? chatJid : null);
+            phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
           }
-          if (!phone) return reply(`❌ Specify phone target number or reply to user message to remove from HTR list.`);
-          const updated = (config.htrTargets || []).filter(h => h !== phone);
+          if (!phone && content) {
+            const resolved = await this.identityStore.resolvePhoneNumber(content, this.sock);
+            phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
+          }
+          if (!phone) return reply(`❌ Specify a WhatsApp number, @mention, or reply to the target message to remove from HTR list.`);
+          const updated = (config.htrTargets || []).filter(h => !this.identityStore.areSameIdentity(h, phone));
           await updateDoc(sessionRef, { htrTargets: updated });
           await reply(`✅ Removed +${phone} from HTR targets.`);
         } else if (sub === 'temp') {
