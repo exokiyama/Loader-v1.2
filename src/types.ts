@@ -74,6 +74,8 @@ export interface BotSession {
   templateFiles?: Partial<Record<TemplateFileName, string>>;
   activeLoops?: BotActiveLoops;
   createdAt: number;
+  disconnectedAt?: number;
+  cleanupAfter?: number;
 }
 
 export interface AuthUser {

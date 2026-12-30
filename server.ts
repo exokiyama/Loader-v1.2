@@ -22,6 +22,7 @@ import {
   deleteSessionTemplateFile,
   deleteSession as dbDeleteSession,
   getLogs as dbGetLogs,
+  pruneSessionLogs,
   getUser,
   registerUser,
   updateUserPasswordHash
@@ -400,6 +401,12 @@ app.post('/api/sessions/start', requireAuth, requireCsrf, async (req: Authentica
       return;
     }
 
+    const clearExpiry = await dbUpdateSessionFields(sessionId, { disconnectedAt: undefined, cleanupAfter: undefined, status: 'Connecting' });
+    if (!clearExpiry.ok) {
+      res.status(503).json({ error: 'Could not safely resume this session. Please retry.' });
+      return;
+    }
+
     console.log(`[REST] Booting session: ${sessionId}`);
     const inst = SessionManager.getOrCreateInstance(sessionId);
     bindBotEvents(sessionId, inst);
@@ -430,7 +437,10 @@ app.post('/api/sessions/stop', requireAuth, requireCsrf, async (req: Authenticat
 
     const stopResult = await SessionManager.stopSession(
       sessionId,
-      () => dbUpdateSessionFields(sessionId, { status: 'Disconnected' })
+      () => {
+        const disconnectedAt = Date.now();
+        return dbUpdateSessionFields(sessionId, { status: 'Disconnected', disconnectedAt, cleanupAfter: disconnectedAt + 12 * 60 * 60 * 1000 });
+      }
     );
     if (stopResult.ok === false) {
       if ('conflict' in stopResult && stopResult.conflict) {
@@ -1109,6 +1119,32 @@ async function startServer() {
   validateAuthConfig();
   await initDb();
   await bootstrapAdminFromEnv();
+
+  const runRetentionSweep = async () => {
+    const now = Date.now();
+    try {
+      const sessions = await dbGetAllSessions();
+      for (const session of sessions) {
+        if (session.status !== 'Disconnected' || typeof session.cleanupAfter !== 'number' || session.cleanupAfter > now) continue;
+        SessionManager.markDeleting(session.id);
+        try {
+          const deleted = await dbDeleteSession(session.id, session.cleanupAfter);
+          if (deleted) {
+            SessionManager.removeInstance(session.id, true);
+            console.log(`[RETENTION] Permanently removed expired disconnected session: ${session.id}`);
+          }
+        } finally {
+          SessionManager.unmarkDeleting(session.id);
+        }
+      }
+      await pruneSessionLogs(now);
+    } catch (err) {
+      console.error('[RETENTION] Cleanup sweep failed; eligible records will be retried:', err instanceof Error ? err.message : 'unknown');
+    }
+  };
+  await runRetentionSweep();
+  const retentionTimer = setInterval(() => { void runRetentionSweep(); }, 5 * 60 * 1000);
+  retentionTimer.unref?.();
 
   SessionManager.registerGlobalBinder((sessionId, inst) => {
     bindBotEvents(sessionId, inst);
