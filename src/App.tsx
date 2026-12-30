@@ -199,6 +199,20 @@ export default function App() {
     }
   };
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredSessions = useMemo(() => {
+    return sessions.filter((s) => {
+      const matchesStatus = statusFilter === 'All' || s.status === statusFilter;
+      if (!matchesStatus) return false;
+      if (!normalizedQuery) return true;
+      return (
+        s.name.toLowerCase().includes(normalizedQuery) ||
+        s.id.toLowerCase().includes(normalizedQuery) ||
+        (s.phoneNumber ? s.phoneNumber.toLowerCase().includes(normalizedQuery) : false)
+      );
+    });
+  }, [sessions, statusFilter, normalizedQuery]);
+
   if (authChecking) {
     return (
       <div className="min-h-screen bg-obsidian flex flex-col justify-center items-center px-4 text-center">
@@ -225,20 +239,6 @@ export default function App() {
   const connectingCount = sessions.filter((s) => s.status === 'Connecting').length;
   const disconnectedCount = sessions.filter((s) => s.status === 'Disconnected').length;
   const errorCount = sessions.filter((s) => s.status === 'Error').length;
-
-  const normalizedQuery = searchQuery.trim().toLowerCase();
-  const filteredSessions = useMemo(() => {
-    return sessions.filter((s) => {
-      const matchesStatus = statusFilter === 'All' || s.status === statusFilter;
-      if (!matchesStatus) return false;
-      if (!normalizedQuery) return true;
-      return (
-        s.name.toLowerCase().includes(normalizedQuery) ||
-        s.id.toLowerCase().includes(normalizedQuery) ||
-        (s.phoneNumber ? s.phoneNumber.toLowerCase().includes(normalizedQuery) : false)
-      );
-    });
-  }, [sessions, statusFilter, normalizedQuery]);
 
   const hasActiveFilter = statusFilter !== 'All' || normalizedQuery.length > 0;
 
