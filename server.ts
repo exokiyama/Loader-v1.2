@@ -137,11 +137,28 @@ function bindBotEvents(sessionId: string, inst: WhatsAppBotInstance) {
   });
 }
 
-// Auto-activate any connected/active bots upon server startup
+// Auto-activate any connected/active bots upon server startup. A transient
+// database outage must not permanently skip restoration for this process.
+let autoStartRetryTimer: NodeJS.Timeout | null = null;
+let autoStartRetryAttempt = 0;
+
+function scheduleAutoStartRetry() {
+  if (autoStartRetryTimer) return;
+  const delayMs = Math.min(30_000, 2_000 * (2 ** Math.min(autoStartRetryAttempt, 4)));
+  autoStartRetryAttempt += 1;
+  console.warn(`[SYS] Scheduling active-session restore retry in ${delayMs}ms.`);
+  autoStartRetryTimer = setTimeout(() => {
+    autoStartRetryTimer = null;
+    void autoStartActiveSessions();
+  }, delayMs);
+  autoStartRetryTimer.unref?.();
+}
+
 async function autoStartActiveSessions() {
   console.log('[SYS] scanning for active bots to reconnect...');
   try {
     const active = await getAllActiveSessions();
+    autoStartRetryAttempt = 0;
     console.log(`[SYS] Found ${active.length} active bot configurations to restore connection.`);
     for (const data of active) {
       if (SessionManager.isDeleting(data.id)) {
@@ -156,6 +173,7 @@ async function autoStartActiveSessions() {
     }
   } catch (err) {
     console.error('[SYS] Failed to scan database active sessions:', err);
+    scheduleAutoStartRetry();
   }
 }
 
@@ -630,17 +648,21 @@ app.post('/api/supabase/sessions/delete', requireAuth, requireCsrf, async (req: 
       return;
     }
 
-    // Mark deleting and tear down active runtime first so in-flight writes cannot race with deletion
+    // Block new session work while the database performs its atomic deletion.
+    // Keep the current runtime intact until persistence succeeds so a failed delete
+    // can return 503 without silently disconnecting a still-persisted session.
     SessionManager.markDeleting(sessionId);
     try {
-      SessionManager.removeInstance(sessionId, true);
-
       const deleted = await dbDeleteSession(sessionId);
       if (!deleted) {
         console.error('[REST] Delete session persistence failed for:', sessionId);
         res.status(503).json({ error: 'Failed to persist session deletion.' });
         return;
       }
+
+      // The DB lifecycle epoch has advanced; stale runtime writes are rejected.
+      // Only now is it safe to tear down and remove the in-memory instance.
+      SessionManager.removeInstance(sessionId, true);
 
       const clients = wssClients.get(sessionId);
       if (clients) {
@@ -941,6 +963,10 @@ async function startServer() {
 }
 
 const cleanShutdown = () => {
+  if (autoStartRetryTimer) {
+    clearTimeout(autoStartRetryTimer);
+    autoStartRetryTimer = null;
+  }
   console.log('[SYS] Shutting down Express server. Purging bot resources...');
   SessionManager.shutdownAll();
   process.exit(0);
