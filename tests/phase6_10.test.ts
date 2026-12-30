@@ -70,9 +70,9 @@ test('Phase 6: botFormatter renders clean Haxtanx-Loader V1.2 cards with zero th
   });
   assert.match(stats.body, /OFFLINE/);
   assert.match(stats.body, /1h 1m/);
-  assert.match(stats.body, /\*42\*/);
-  assert.match(stats.body, /\*17\*/);
-  assert.match(stats.body, /\*9\*/);
+  assert.match(stats.body, /Messages received: 42/);
+  assert.match(stats.body, /Replies dispatched: 17/);
+  assert.match(stats.body, /Commands processed: 9/);
 
   const pairing = formatNodePairingCard('Bot_2_abcd', '923001234567', '1234-5678');
   assert.match(pairing, /NODE ACTIVATED/);
