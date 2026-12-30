@@ -1897,7 +1897,7 @@ export const SESSION_LOG_RETENTION_MS = 12 * 60 * 60 * 1000;
 export const MAX_SESSION_LOGS = 100;
 
 export async function addLog(sessionId: string, entry: LogEntry, expectedLifecycleEpoch?: number): Promise<void> {
-  if (entry.level === 'msg' || entry.level === 'info') return;
+  if (entry.level === 'msg') return;
   return withSessionWriteLock(sessionId, async () => {
     if (sessionDeleting.has(sessionId) || isLifecycleStale(sessionId, expectedLifecycleEpoch)) return;
     const cutoff = Date.now() - SESSION_LOG_RETENTION_MS;

@@ -156,9 +156,9 @@ test('Phase 7: local JSON getLogs returns newest-first matching Postgres orderin
   try {
     const dbMod = await import(`../src/server/db.js?phase6_10=${Date.now()}`);
     await dbMod.initDb();
-    await dbMod.addLog('log_order_sess', { id: 'l1', timestamp: 1000, level: 'info', message: 'first' });
-    await dbMod.addLog('log_order_sess', { id: 'l2', timestamp: 2000, level: 'info', message: 'second' });
-    await dbMod.addLog('log_order_sess', { id: 'l3', timestamp: 3000, level: 'info', message: 'third' });
+    await dbMod.addLog('log_order_sess', { id: 'l1', timestamp: Date.now() - 3000, level: 'info', message: 'first' });
+    await dbMod.addLog('log_order_sess', { id: 'l2', timestamp: Date.now() - 2000, level: 'info', message: 'second' });
+    await dbMod.addLog('log_order_sess', { id: 'l3', timestamp: Date.now() - 1000, level: 'info', message: 'third' });
 
     const logs = await dbMod.getLogs('log_order_sess', 2);
     assert.equal(logs.length, 2);
