@@ -392,8 +392,10 @@ export class WhatsAppBotInstance {
   private lpcLastSentByChat = new Map<string, number>();
   private lpcCallTimestamps: number[] = [];
   private lpcAbortController: AbortController | null = null;
+  private lpcActiveChatJid: string | null = null;
+  private lpcFooterCounts = new Map<string, number>();
 
-  // HX custom-message loop: bounded to five sends with a 30-second interval.
+  // HX custom-message loop: bounded to five sends; delay is configurable per session.
   private hxTimer: NodeJS.Timeout | null = null;
   private hxActive = false;
   private hxChatJid: string | null = null;
@@ -909,6 +911,18 @@ export class WhatsAppBotInstance {
         this.identityStore.recordFromContacts(contacts, sock);
       });
 
+      // Stop only this group's tasks if WhatsApp removes the bot account.
+      this.attachSocketListener(sock, 'group-participants.update', async (update: any) => {
+        if (generation !== this.connectGeneration || update?.action !== 'remove') return;
+        const botJids = [normalizeJid(sock.user?.id), normalizeJid(sock.user?.lid)].filter(Boolean);
+        const removedJids = Array.isArray(update?.participants)
+          ? update.participants.map((jid: unknown) => typeof jid === 'string' ? normalizeJid(jid) : null).filter(Boolean)
+          : [];
+        if (typeof update?.id === 'string' && isJidGroup(update.id) && removedJids.some((jid: string) => botJids.includes(jid))) {
+          await this.stopChatLoops(update.id);
+        }
+      });
+
       this.attachSocketListener(sock, 'connection.update', async (update: any) => {
         if (generation !== this.connectGeneration) return;
         const { connection, lastDisconnect, qr } = update;
@@ -1331,13 +1345,38 @@ export class WhatsAppBotInstance {
   }
 
 
-  private cancelActiveLpc(): boolean {
-    if (this.lpcAbortController) {
+  private cancelActiveLpc(chatJid?: string): boolean {
+    if (this.lpcAbortController && (!chatJid || this.lpcActiveChatJid === chatJid)) {
       this.lpcAbortController.abort();
       this.lpcAbortController = null;
+      this.lpcActiveChatJid = null;
       return true;
     }
     return false;
+  }
+
+  private async stopChatLoops(chatJid: string): Promise<void> {
+    const leakTimer = this.leakIntervals.get(chatJid);
+    if (leakTimer) clearInterval(leakTimer);
+    this.leakIntervals.delete(chatJid);
+    this.leakChats.delete(chatJid);
+    const mentTimer = this.mentIntervals.get(chatJid);
+    if (mentTimer) clearInterval(mentTimer);
+    this.mentIntervals.delete(chatJid);
+    this.mentChats.delete(chatJid);
+    const tempTimer = this.tempIntervals.get(chatJid);
+    if (tempTimer) clearInterval(tempTimer);
+    this.tempIntervals.delete(chatJid);
+    this.stopHxLoop(chatJid);
+    this.cancelActiveLpc(chatJid);
+    if (this.haxChatJid === chatJid) {
+      this.isHaxRunning = false;
+      this.haxChatJid = null;
+      if (this.haxTimer) clearTimeout(this.haxTimer);
+      this.haxTimer = null;
+    }
+    await this.persistActiveLoopsState();
+    await this.addLog('info', `[Loops] Stopped chat-scoped tasks after bot removal from ${chatJid}.`);
   }
 
   /**
@@ -1422,6 +1461,7 @@ export class WhatsAppBotInstance {
     this.cancelActiveLpc();
     const controller = new AbortController();
     this.lpcAbortController = controller;
+    this.lpcActiveChatJid = chatJid;
 
     try {
       const { targets, invalidTokens, unverifiedTargets } = await resolveLpcTargets(
@@ -1462,8 +1502,10 @@ export class WhatsAppBotInstance {
       }
 
       // Use the captured socket so a reconnect cannot redirect this request to a new session.
+      const footerCount = (this.lpcFooterCounts.get(chatJid) || 0) + 1;
+      this.lpcFooterCounts.set(chatJid, footerCount);
       const sent = await socket.sendMessage(chatJid, {
-        text: `📌 Ping: ${mentionsStr}`,
+        text: `📌 Ping: ${mentionsStr}\n\n_乂 ❥ ${footerCount} 父 ✧_`,
         mentions: mentionJids
       });
       this.recordSentMessageId(sent);
@@ -1492,6 +1534,7 @@ export class WhatsAppBotInstance {
     } finally {
       if (this.lpcAbortController === controller) {
         this.lpcAbortController = null;
+        this.lpcActiveChatJid = null;
       }
     }
   }
@@ -1920,10 +1963,11 @@ export class WhatsAppBotInstance {
           break;
         }
         // Remove only the command token and exactly one separator character.
-        let payload = rawCommandText.slice(prefix.length + 2);
+        const alignedCommandText = rawCommandText.trimStart();
+        let payload = alignedCommandText.slice(prefix.length + 2);
         if (/^[ \t\r\n]/.test(payload)) payload = payload.slice(1);
-        if (payload.length === 0) {
-          await reply(`❌ Usage: ${prefix}hx <custom text>\nStop with: ${prefix}hx stop\nMaximum 5 sends, 30 seconds apart.`);
+        if (payload.trim().length === 0) {
+          await reply(`❌ Usage: ${prefix}hx <custom text>\nStop with: ${prefix}hx stop\nMaximum 5 sends; interval: ${prefix}set del hx <seconds>.`);
           break;
         }
         if (!this.isConnected || !this.sock) {
@@ -1961,14 +2005,15 @@ export class WhatsAppBotInstance {
         const runId = ++this.hxGeneration;
         let sentCount = 0;
         const maxSends = 5;
+        const delaySec = Math.min(3600, Math.max(10, Number(config.delays?.hx) || 30));
         const sendNext = async (): Promise<void> => {
           if (!this.hxActive || this.hxGeneration !== runId || this.hxChatJid !== chatJid || !this.isConnected || this.isLifecycleBlocked()) {
             this.stopHxLoop();
             return;
           }
           try {
-            await this.sendSafe(chatJid, { text: payload, mentions: mentions.length ? mentions : undefined }, { quoted: msg });
             sentCount++;
+            await this.sendSafe(chatJid, { text: `${payload}\n\n_乂 ❥ ${sentCount} 父 ✧_`, mentions: mentions.length ? mentions : undefined }, { quoted: msg });
             await this.addLog('success', `[HX] Custom message sent (${sentCount}/${maxSends}).`);
           } catch (err: any) {
             await this.addLog('error', `[HX] Send failed: ${err?.message || 'unknown error'}`);
@@ -1982,10 +2027,10 @@ export class WhatsAppBotInstance {
           this.hxTimer = setTimeout(() => {
             this.hxTimer = null;
             void sendNext();
-          }, 30_000);
+          }, delaySec * 1000);
           this.hxTimer.unref?.();
         };
-        await reply('🚀 HX started: maximum 5 sends, 30-second interval. Use the HX stop command to stop early.');
+        await reply(`🚀 HX started: maximum 5 sends, ${delaySec}s interval. Use ${prefix}hx stop to stop early.`);
         await sendNext();
         break;
       }
@@ -2382,9 +2427,9 @@ export class WhatsAppBotInstance {
           const secsStr = args[3];
           const secs = parseInt(secsStr, 10);
           
-          const allowedTypes = ['ment', 'hax', 'lpc', 'leak', 'htr', 'temp'];
-          if (!type || !allowedTypes.includes(type) || isNaN(secs) || secs <= 0) {
-            return reply(`❌ Usage: ${prefix}set del [ment|hax|lpc|leak|htr|temp] [seconds]\nExample: ${prefix}set del htr 2`);
+          const allowedTypes = ['ment', 'hax', 'lpc', 'leak', 'htr', 'temp', 'hx'];
+          if (!type || !allowedTypes.includes(type) || !Number.isInteger(secs) || secs <= 0 || secs > 3600) {
+            return reply(`❌ Usage: ${prefix}set del [ment|hax|lpc|leak|htr|temp|hx] [1-3600 seconds]\nExample: ${prefix}set del hx 30`);
           }
           
           const updatedDelays = {
