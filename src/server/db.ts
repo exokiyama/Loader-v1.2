@@ -1410,8 +1410,9 @@ export async function getBaileysCreds(sessionId: string): Promise<any | null> {
       if (res.rows.length > 0) return JSON.parse(res.rows[0].data);
       return null;
     } catch (err) {
-      console.error('[DB] getBaileysCreds failed:', err);
-      throw err;
+      if (err instanceof DatabaseReadError) throw err;
+      console.error('[DB] getBaileysCreds failed:', err instanceof Error ? err.message : 'unknown');
+      throw new DatabaseReadError('getBaileysCreds');
     }
   }
   assertLocalDbReadable('getBaileysCreds');
@@ -1488,8 +1489,9 @@ export async function getBaileysKey(sessionId: string, keyId: string): Promise<a
       if (res.rows.length > 0) return JSON.parse(res.rows[0].val);
       return null;
     } catch (err) {
-      console.error('[DB] getBaileysKey failed:', err);
-      throw err;
+      if (err instanceof DatabaseReadError) throw err;
+      console.error('[DB] getBaileysKey failed:', err instanceof Error ? err.message : 'unknown');
+      throw new DatabaseReadError('getBaileysKey');
     }
   }
 
