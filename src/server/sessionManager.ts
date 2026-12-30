@@ -1284,7 +1284,7 @@ export class WhatsAppBotInstance {
     if (msg.key?.fromMe && !processFromMe) return;
 
     // Mark incoming messages as read only when the owner enabled auto-read.
-    if (!msg.key?.fromMe && config.autoRead && msg.key?.id && this.sock) {
+    if (!msg.key?.fromMe && config.readReceipts !== false && config.autoRead && msg.key?.id && this.sock) {
       await this.sock.readMessages([msg.key]).catch(() => {});
     }
 
