@@ -46,7 +46,7 @@ test('Phase 6: botFormatter renders clean Haxtanx-Loader V1.2 cards with zero th
     activeLoops: 1
   });
   assert.ok(menu.caption.includes(BOT_BRAND_NAME));
-  assert.ok(menu.body.includes('!help'));
+  assert.ok(menu.body.includes('!𝐡𝐞𝐥𝐩'));
   assert.ok(menu.body.includes('!𝐬𝐭𝐨𝐩𝐚𝐥𝐥'));
   assert.ok(!menu.body.includes('`!'));
   assert.ok(!menu.body.includes('╭━━'));
@@ -90,23 +90,23 @@ test('Phase 6: botFormatter renders clean Haxtanx-Loader V1.2 cards with zero th
 
 test('Phase 6: help supports overview, topic filtering, aliases, and unknown-topic fallback', () => {
   const overview = formatHelpMessage({ prefix: '$', maxLpcTargets: 5 });
-  assert.ok(overview.body.includes('$help'));
-  assert.ok(overview.body.includes('$lpc'));
-  assert.ok(overview.body.includes('$autoread on'));
+  assert.ok(overview.body.includes('$𝐡𝐞𝐥𝐩'));
+  assert.ok(overview.body.includes('$𝐥𝐩𝐜'));
+  assert.ok(overview.body.includes('$𝐚𝐮𝐭𝐨𝐫𝐞𝐚𝐝 𝐨𝐧'));
   assert.ok(!overview.body.includes(' — '));
 
   const hxTopic = formatHelpMessage({ prefix: '!', topic: 'hx', maxLpcTargets: 5 });
   assert.ok(hxTopic.caption.includes('HELP (HX)'));
-  assert.ok(hxTopic.body.includes('!hx stop'));
+  assert.ok(hxTopic.body.includes('!𝐡𝐱 𝐬𝐭𝐨𝐩'));
   assert.ok(!hxTopic.body.includes('!addowner'));
 
   const aliasTopic = formatHelpMessage({ prefix: '%', topic: 'wipe', maxLpcTargets: 5 });
   assert.ok(aliasTopic.caption.includes('HELP (TEMP)'));
-  assert.ok(aliasTopic.body.includes('%wipe'));
+  assert.ok(aliasTopic.body.includes('%𝐰𝐢𝐩𝐞'));
 
   const missingTopic = formatHelpMessage({ prefix: '%', topic: 'nonexistent', maxLpcTargets: 5 });
   assert.ok(missingTopic.body.includes('Unknown topic "nonexistent"'));
-  assert.ok(missingTopic.body.includes('%owners'));
+  assert.ok(missingTopic.body.includes('%𝐨𝐰𝐧𝐞𝐫𝐬'));
   assert.ok(!missingTopic.body.includes(' — '));
 });
 
