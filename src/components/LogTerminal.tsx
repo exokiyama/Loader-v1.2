@@ -18,15 +18,20 @@ interface LogTerminalProps {
 
 export const LogTerminal: React.FC<LogTerminalProps> = ({ sessionId, isConnected }) => {
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [isLoadingLogs, setIsLoadingLogs] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedLevel, setSelectedLevel] = useState<string>('all');
   const [isLive, setIsLive] = useState(true);
   const [streamError, setStreamError] = useState<string | null>(null);
   const terminalEndRef = useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef<boolean>(true);
 
   // Load initial snapshot logs
   useEffect(() => {
     let active = true;
+    setIsLoadingLogs(true);
+    setLogs([]);
     const fetchLogs = async () => {
       try {
         const { data, error } = await api.sessions.logs(sessionId);
@@ -39,6 +44,8 @@ export const LogTerminal: React.FC<LogTerminalProps> = ({ sessionId, isConnected
         }
       } catch (err: any) {
         if (active) setStreamError(err?.message || 'Failed to load logs.');
+      } finally {
+        if (active) setIsLoadingLogs(false);
       }
     };
 
@@ -101,10 +108,16 @@ export const LogTerminal: React.FC<LogTerminalProps> = ({ sessionId, isConnected
   }, [sessionId, isLive]);
 
   useEffect(() => {
-    if (terminalEndRef.current) {
+    if (stickToBottomRef.current && terminalEndRef.current) {
       terminalEndRef.current.scrollIntoView({ behavior: 'smooth' });
     }
   }, [logs]);
+
+  const handleScroll = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+  };
 
   const getLevelColor = (level: LogEntry['level']) => {
     switch (level) {
@@ -135,7 +148,10 @@ export const LogTerminal: React.FC<LogTerminalProps> = ({ sessionId, isConnected
               isConnected ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]' : 'bg-zinc-600'
             }`}
           />
-          Live Log Terminal
+          <span>Live Log Terminal</span>
+          <span className="font-mono text-[10px] font-medium text-zinc-500 tabular-nums">
+            ({filteredLogs.length === logs.length ? logs.length : `${filteredLogs.length}/${logs.length}`})
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -195,43 +211,77 @@ export const LogTerminal: React.FC<LogTerminalProps> = ({ sessionId, isConnected
       {streamError && (
         <div
           role="alert"
-          className="flex items-center gap-2 border-b border-rose-500/30 bg-rose-500/10 px-4 py-2 text-[11px] text-rose-200"
+          className="flex items-start gap-2 border-b border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-[11px] text-rose-200"
         >
-          <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
-          <span className="truncate">{streamError}</span>
+          <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400 mt-0.5" />
+          <span className="break-words leading-relaxed">{streamError}</span>
         </div>
       )}
 
       {/* Logs Feed */}
-      <div className="hx-scrollbar flex-1 overflow-y-auto bg-[#06050a] p-4 font-mono text-[11px] leading-relaxed space-y-1.5">
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleScroll}
+        className="hx-scrollbar flex-1 overflow-y-auto bg-[#06050a] p-4 font-mono text-[11px] leading-relaxed space-y-1.5"
+      >
         <div className="border-b border-edge pb-2 mb-2 text-[10px] text-zinc-500">
           Commands executed in WhatsApp (such as %menu, %help, %stats, %ping) stream here in real time.
         </div>
 
-        {filteredLogs.map((log) => (
-          <div
-            key={log.id}
-            className="group flex items-start gap-1.5 rounded-md px-1.5 py-0.5 transition-colors hover:bg-charcoal/80"
-          >
-            <span className="flex shrink-0 items-center pt-0.5 text-[10px] text-zinc-600 select-none">
-              {new Date(log.timestamp).toLocaleTimeString([], { hour12: false })}
-              <ChevronRight className="ml-0.5 h-2.5 w-2.5 opacity-0 group-hover:opacity-60 transition-opacity" />
-            </span>
-
-            <span
-              className={`shrink-0 rounded border border-edge bg-charcoal px-1.5 py-0 text-[9px] font-semibold uppercase tracking-wider select-none ${getLevelColor(log.level)}`}
-            >
-              {log.level}
-            </span>
-
-            <span className={`break-words min-w-0 ${getLevelColor(log.level)}`}>
-              {log.message}
-            </span>
+        {isLoadingLogs && (
+          <div className="space-y-2 py-4" aria-hidden="true">
+            {[0, 1, 2, 3, 4].map((row) => (
+              <div key={row} className="flex items-center gap-2 animate-pulse">
+                <div className="h-3 w-14 rounded bg-charcoal" />
+                <div className="h-3 w-10 rounded bg-charcoal" />
+                <div className="h-3 flex-1 rounded bg-charcoal/70" />
+              </div>
+            ))}
           </div>
-        ))}
+        )}
 
-        {filteredLogs.length === 0 && (
-          <div className="flex flex-col items-center justify-center py-20 text-zinc-600 select-none">
+        {!isLoadingLogs &&
+          filteredLogs.map((log) => (
+            <div
+              key={log.id}
+              className="group flex items-start gap-1.5 rounded-md px-1.5 py-0.5 transition-colors hover:bg-charcoal/80"
+            >
+              <span className="flex shrink-0 items-center pt-0.5 text-[10px] text-zinc-500 select-none tabular-nums">
+                {new Date(log.timestamp).toLocaleTimeString([], { hour12: false })}
+                <ChevronRight className="ml-0.5 h-2.5 w-2.5 opacity-0 group-hover:opacity-60 transition-opacity" />
+              </span>
+
+              <span
+                className={`shrink-0 rounded border border-edge bg-charcoal px-1.5 py-0 text-[9px] font-semibold uppercase tracking-wider select-none ${getLevelColor(log.level)}`}
+              >
+                {log.level}
+              </span>
+
+              <span className={`break-words min-w-0 ${getLevelColor(log.level)}`}>
+                {log.message}
+              </span>
+            </div>
+          ))}
+
+        {!isLoadingLogs && logs.length > 0 && filteredLogs.length === 0 && (
+          <div className="flex flex-col items-center justify-center py-16 text-center text-zinc-400">
+            <Search className="mb-2 h-7 w-7 opacity-40" />
+            <p className="text-xs">No log entries match your current filter.</p>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchTerm('');
+                setSelectedLevel('all');
+              }}
+              className="mt-3 rounded-lg border border-edge bg-charcoal px-3 py-1.5 font-sans text-[11px] font-semibold text-zinc-200 hover:border-violet-500/50 hover:text-white transition-colors cursor-pointer"
+            >
+              Clear Filters
+            </button>
+          </div>
+        )}
+
+        {!isLoadingLogs && logs.length === 0 && (
+          <div className="flex flex-col items-center justify-center py-20 text-zinc-500 select-none">
             <FileText className="mb-2 h-8 w-8 opacity-40" />
             <p className="text-xs">No log entries yet. Waiting for bot activity...</p>
           </div>

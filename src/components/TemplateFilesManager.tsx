@@ -208,6 +208,12 @@ export const TemplateFilesManager: React.FC<TemplateFilesManagerProps> = ({ sess
   };
 
   const isActiveCustomized = Boolean(customized[activeFile]);
+  const savedActiveContent = templates[activeFile] || '';
+  const isDirty = editingContent !== savedActiveContent;
+  const nonEmptyLineCount = editingContent
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean).length;
 
   return (
     <section className="rounded-2xl border border-edge bg-charcoal p-5 sm:p-6 shadow-xl">
@@ -243,7 +249,7 @@ export const TemplateFilesManager: React.FC<TemplateFilesManagerProps> = ({ sess
                 key={file}
                 type="button"
                 onClick={() => setActiveFile(file)}
-                className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left font-mono text-xs font-semibold transition-all cursor-pointer ${
+                className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left font-mono text-xs font-semibold transition-colors cursor-pointer ${
                   activeFile === file
                     ? 'border-violet-500/50 bg-violet-500/15 text-violet-200'
                     : 'border-edge bg-obsidian text-zinc-400 hover:border-edge-strong hover:text-zinc-200'
@@ -266,12 +272,12 @@ export const TemplateFilesManager: React.FC<TemplateFilesManagerProps> = ({ sess
 
         {/* Editor Area */}
         <div className="lg:col-span-9 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-edge bg-obsidian p-3.5">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-edge pb-3.5">
             <div className="flex items-start gap-2.5">
               <HelpCircle className="mt-0.5 h-4 w-4 shrink-0 text-violet-400" />
               <div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <p className="font-mono text-[10px] font-bold uppercase tracking-wider text-zinc-300">
+                  <p className="font-mono text-xs font-bold text-white">
                     {activeFile}
                   </p>
                   <span
@@ -283,6 +289,11 @@ export const TemplateFilesManager: React.FC<TemplateFilesManagerProps> = ({ sess
                   >
                     {isActiveCustomized ? 'Customized' : 'Default'}
                   </span>
+                  {isDirty && (
+                    <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-amber-300">
+                      Unsaved
+                    </span>
+                  )}
                 </div>
                 <p className="mt-0.5 text-xs text-zinc-400">
                   {FILE_DESCRIPTIONS[activeFile]} One phrase per line; blank lines are ignored.
@@ -312,17 +323,23 @@ export const TemplateFilesManager: React.FC<TemplateFilesManagerProps> = ({ sess
               onDragOver={handleDrag}
               onDragLeave={handleDrag}
               onDrop={handleDrop}
+              disabled={isFetching}
               placeholder="Enter one template phrase per line..."
               rows={8}
-              className="hx-scrollbar w-full resize-y rounded-xl border border-edge bg-[#06050a] p-4 font-mono text-xs leading-relaxed text-zinc-200 placeholder:text-zinc-600 focus:border-violet-500"
+              className="hx-scrollbar w-full resize-y rounded-xl border border-edge bg-[#06050a] p-4 font-mono text-xs leading-relaxed text-zinc-200 placeholder:text-zinc-600 focus:border-violet-500 disabled:opacity-50"
             />
+
+            <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-zinc-500 tabular-nums">
+              <span>{nonEmptyLineCount} active {nonEmptyLineCount === 1 ? 'line' : 'lines'}</span>
+              <span>{editingContent.length} characters</span>
+            </div>
 
             <div
               onDragEnter={handleDrag}
               onDragOver={handleDrag}
               onDragLeave={handleDrag}
               onDrop={handleDrop}
-              className={`absolute inset-0 flex flex-col items-center justify-center rounded-xl border-2 border-dashed bg-obsidian/95 p-4 transition-all ${
+              className={`absolute inset-0 bottom-5 flex flex-col items-center justify-center rounded-xl border-2 border-dashed bg-obsidian/95 p-4 transition-all ${
                 dragActive
                   ? 'border-violet-400 text-violet-200 opacity-100'
                   : 'pointer-events-none border-edge text-zinc-500 opacity-0'
@@ -360,19 +377,35 @@ export const TemplateFilesManager: React.FC<TemplateFilesManagerProps> = ({ sess
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="h-10 rounded-xl border border-edge-strong bg-obsidian hover:bg-surface-elevated px-4 text-xs font-semibold text-zinc-200 transition-colors flex items-center gap-1.5 cursor-pointer"
-            >
-              <Upload className="h-3.5 w-3.5 text-violet-300" /> Import .txt File
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="h-10 rounded-xl border border-edge-strong bg-obsidian hover:bg-surface-elevated px-4 text-xs font-semibold text-zinc-200 transition-colors flex items-center gap-1.5 cursor-pointer"
+              >
+                <Upload className="h-3.5 w-3.5 text-violet-300" /> Import .txt File
+              </button>
+
+              {isDirty && (
+                <button
+                  type="button"
+                  disabled={isSaving || isResetting}
+                  onClick={() => {
+                    setEditingContent(savedActiveContent);
+                    setStatusMessage(null);
+                  }}
+                  className="h-10 rounded-xl border border-edge bg-charcoal hover:bg-surface-elevated px-3.5 text-xs font-semibold text-zinc-300 hover:text-white transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Discard Changes
+                </button>
+              )}
+            </div>
 
             <button
               type="button"
               onClick={handleSave}
               disabled={isSaving || isResetting || isFetching}
-              className="h-10 rounded-xl bg-violet-600 hover:bg-violet-500 px-5 text-xs font-bold text-white shadow-lg shadow-violet-950/50 transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              className="h-10 rounded-xl bg-violet-600 hover:bg-violet-500 px-5 text-xs font-bold text-white shadow-lg shadow-violet-950/50 transition-colors flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
             >
               {isSaving ? (
                 <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" />

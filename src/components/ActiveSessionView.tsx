@@ -45,11 +45,23 @@ export const ActiveSessionView: React.FC<ActiveSessionViewProps> = ({ session, o
 
   const [confirmAction, setConfirmAction] = useState<'wipe' | 'delete' | null>(null);
 
-  // Sync status from session prop when disconnected externally
+  // Reset transient pairing/action state when switching sessions
   useEffect(() => {
     setSessionStatus(session.status);
     setLiveError(session.errorReason);
-  }, [session.id, session.status, session.errorReason]);
+    setWsQr(null);
+    setWsPairing(null);
+    setActionFeedback(null);
+    setPairPhone('');
+    setCopied(false);
+    setConfirmAction(null);
+  }, [session.id]);
+
+  // Keep status and error synced with backend polling updates
+  useEffect(() => {
+    setSessionStatus(session.status);
+    setLiveError(session.errorReason);
+  }, [session.status, session.errorReason]);
 
   // Hook WebSockets to stream QR, pairing, and status updates in real time
   useEffect(() => {
@@ -131,7 +143,14 @@ export const ActiveSessionView: React.FC<ActiveSessionViewProps> = ({ session, o
     setWsQr(null);
     setWsPairing(null);
     try {
-      const phoneArg = usePhone ? pairPhone.trim() || undefined : undefined;
+      const phoneArg = usePhone ? pairPhone.replace(/\D+/g, '').trim() : undefined;
+      if (usePhone && (!phoneArg || phoneArg.length < 8)) {
+        setActionFeedback({
+          type: 'error',
+          message: 'Enter a valid phone number including country code (digits only, e.g. 923001234567).'
+        });
+        return;
+      }
       const { error } = await api.sessions.start(session.id, phoneArg);
       if (error) {
         setActionFeedback({ type: 'error', message: error });
@@ -259,6 +278,7 @@ export const ActiveSessionView: React.FC<ActiveSessionViewProps> = ({ session, o
               <img
                 src="/assets/branding/zoro-accent.webp"
                 alt="Roronoa Zoro — Haxtanx-Loader V1.2 Session Workspace"
+                referrerPolicy="no-referrer"
                 onError={() => setZoroImgFailed(true)}
                 className="absolute inset-0 h-full w-full object-cover object-top"
               />
@@ -301,7 +321,7 @@ export const ActiveSessionView: React.FC<ActiveSessionViewProps> = ({ session, o
                     {session.id}
                   </code>
                   {session.phoneNumber && (
-                    <span className="ml-2 font-mono text-[11px] text-zinc-400">
+                    <span className="ml-2 font-mono text-[11px] text-zinc-300 tabular-nums">
                       +{session.phoneNumber}
                     </span>
                   )}
@@ -474,7 +494,13 @@ export const ActiveSessionView: React.FC<ActiveSessionViewProps> = ({ session, o
                     placeholder="e.g. 923001234567"
                     value={pairPhone}
                     onChange={(e) => setPairPhone(e.target.value)}
-                    className="h-10 w-full rounded-xl border border-edge bg-charcoal px-3.5 font-mono text-xs text-white placeholder:text-zinc-600 focus:border-violet-500"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !loading && pairPhone.trim()) {
+                        e.preventDefault();
+                        handleStartBot(true);
+                      }
+                    }}
+                    className="h-10 w-full rounded-xl border border-edge bg-charcoal px-3.5 font-mono text-xs text-white placeholder:text-zinc-600 focus:border-violet-500 tabular-nums"
                   />
                   <button
                     type="button"
@@ -552,7 +578,13 @@ export const ActiveSessionView: React.FC<ActiveSessionViewProps> = ({ session, o
                       placeholder="e.g. 923001234567"
                       value={pairPhone}
                       onChange={(e) => setPairPhone(e.target.value)}
-                      className="mb-2.5 h-10 w-full rounded-xl border border-edge bg-charcoal px-3 text-center font-mono text-xs text-white placeholder:text-zinc-600 focus:border-violet-500"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !loading && pairPhone.trim()) {
+                          e.preventDefault();
+                          handleStartBot(true);
+                        }
+                      }}
+                      className="mb-2.5 h-10 w-full rounded-xl border border-edge bg-charcoal px-3 text-center font-mono text-xs text-white placeholder:text-zinc-600 focus:border-violet-500 tabular-nums"
                     />
                     <button
                       type="button"

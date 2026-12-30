@@ -30,6 +30,7 @@ const LeakImageThumbnail: React.FC<{ url: string; alt: string }> = ({ url, alt }
     <img
       src={url}
       alt={alt}
+      referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className="h-9 w-9 shrink-0 rounded-lg border border-edge bg-obsidian object-cover"
     />
@@ -139,6 +140,16 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
       setFeedback({ type: 'error', message: 'Both image URL and caption are required.' });
       return;
     }
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        setFeedback({ type: 'error', message: 'Image URL must start with http:// or https://.' });
+        return;
+      }
+    } catch {
+      setFeedback({ type: 'error', message: 'Enter a valid image URL starting with https://.' });
+      return;
+    }
     const currentList = session.leakImages || [];
     const newImage: LeakImage = {
       id: Date.now(),
@@ -189,6 +200,25 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
     'h-9 flex-1 min-w-0 rounded-lg border border-edge bg-obsidian px-3 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-violet-500';
   const addBtnClass =
     'h-9 shrink-0 rounded-lg border border-edge-strong bg-surface hover:border-violet-500 hover:bg-violet-600 px-3 text-xs font-semibold text-zinc-200 hover:text-white transition-colors cursor-pointer disabled:opacity-50';
+
+  const delaysDirty =
+    Number(mentDelay) !== (session.delays?.ment || 10) ||
+    Number(leakDelay) !== (session.delays?.leak || 30) ||
+    Number(haxDelay) !== (session.delays?.hax || 12) ||
+    Number(lpcDelay) !== (session.delays?.lpc || 10) ||
+    Number(htrDelay) !== (session.delays?.htr || 2) ||
+    Number(tempDelay) !== (session.delays?.temp || 5);
+
+  const htrDirty =
+    hname.trim() !== (session.hname || '').trim() ||
+    hrtext.trim() !== (session.hrtext || '').trim();
+
+  const onEnter = (action: () => void) => (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter' && !saving) {
+      e.preventDefault();
+      action();
+    }
+  };
 
   const renderChipList = (
     items: string[] | undefined,
@@ -253,7 +283,7 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
       )}
 
       {/* Bot Mode & Switches */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 rounded-xl border border-edge bg-obsidian/60 p-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
         <div>
           <label
             htmlFor="bot-mode-select"
@@ -320,11 +350,18 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
       </div>
 
       {/* Loop Delays */}
-      <div className="rounded-xl border border-edge bg-obsidian/60 p-4 space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <h5 className="text-xs font-bold uppercase tracking-wider text-zinc-300">
-            Dedicated Loop Timers
-          </h5>
+      <div className="border-t border-edge pt-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h5 className="text-xs font-bold uppercase tracking-wider text-zinc-200">
+              Dedicated Loop Timers
+            </h5>
+            {delaysDirty && (
+              <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-amber-300">
+                Unsaved
+              </span>
+            )}
+          </div>
           <span className="font-mono text-[10px] text-zinc-500">Seconds</span>
         </div>
 
@@ -342,13 +379,14 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
                 <label htmlFor={item.id} className="text-zinc-400">
                   {item.label}
                 </label>
-                <span className="font-mono font-semibold text-violet-300">{item.val}s</span>
+                <span className="font-mono font-semibold text-violet-300 tabular-nums">{item.val}s</span>
               </div>
               <input
                 id={item.id}
                 type="range"
                 min={item.min}
                 max={item.max}
+                disabled={saving}
                 value={item.val}
                 onChange={(e) => item.set(Number(e.target.value))}
                 className="hx-slider w-full"
@@ -368,11 +406,18 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
       </div>
 
       {/* HTR Parameters */}
-      <div className="rounded-xl border border-edge bg-obsidian/60 p-4 space-y-3">
+      <div className="border-t border-edge pt-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h5 className="text-xs font-bold uppercase tracking-wider text-zinc-300">
-            HTR Responder Settings
-          </h5>
+          <div className="flex items-center gap-2">
+            <h5 className="text-xs font-bold uppercase tracking-wider text-zinc-200">
+              HTR Responder Settings
+            </h5>
+            {htrDirty && (
+              <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-amber-300">
+                Unsaved
+              </span>
+            )}
+          </div>
           <button
             type="button"
             disabled={saving}
@@ -432,8 +477,8 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
       </div>
 
       {/* Response Phrases */}
-      <div className="rounded-xl border border-edge bg-obsidian/60 p-4">
-        <label htmlFor="new-response-phrase" className="mb-2 block text-xs font-bold uppercase tracking-wider text-zinc-300">
+      <div className="border-t border-edge pt-5">
+        <label htmlFor="new-response-phrase" className="mb-2 block text-xs font-bold uppercase tracking-wider text-zinc-200 tabular-nums">
           Response Phrases ({session.responseTexts?.length || 0})
         </label>
         <div className="flex gap-2">
@@ -443,6 +488,7 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
             placeholder="Enter response phrase..."
             value={newText}
             onChange={(e) => setNewText(e.target.value)}
+            onKeyDown={onEnter(handleAddResponseText)}
             className={inputClass}
           />
           <button
@@ -484,8 +530,8 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
       </div>
 
       {/* Image Leak Pool */}
-      <div className="rounded-xl border border-edge bg-obsidian/60 p-4">
-        <h5 className="mb-2 text-xs font-bold uppercase tracking-wider text-zinc-300">
+      <div className="border-t border-edge pt-5">
+        <h5 className="mb-2 text-xs font-bold uppercase tracking-wider text-zinc-200 tabular-nums">
           Image Pool ({session.leakImages?.length || 0})
         </h5>
         <div className="space-y-2">
@@ -495,7 +541,7 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
             placeholder="Direct image URL (https://...)"
             value={leakImgUrl}
             onChange={(e) => setLeakImgUrl(e.target.value)}
-            className="h-9 w-full rounded-lg border border-edge bg-charcoal px-3 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-violet-500"
+            className="h-9 w-full rounded-lg border border-edge bg-obsidian px-3 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-violet-500"
           />
           <div className="flex gap-2">
             <input
@@ -504,6 +550,7 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
               placeholder="Caption text..."
               value={leakImgCaption}
               onChange={(e) => setLeakImgCaption(e.target.value)}
+              onKeyDown={onEnter(handleAddLeakImage)}
               className={inputClass}
             />
             <button
@@ -548,9 +595,9 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
       </div>
 
       {/* Registry Lists */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="rounded-xl border border-edge bg-obsidian/60 p-4">
-          <label htmlFor="add-ment-user" className="mb-2 block text-[11px] font-bold uppercase tracking-wider text-zinc-300">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5 border-t border-edge pt-5">
+        <div>
+          <label htmlFor="add-ment-user" className="mb-2 block text-[11px] font-bold uppercase tracking-wider text-zinc-200 tabular-nums">
             Ment Targets ({session.mentUsers?.length || 0})
           </label>
           <div className="flex gap-2">
@@ -560,6 +607,7 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
               placeholder="e.g. 923001234567"
               value={newMentUser}
               onChange={(e) => setNewMentUser(e.target.value)}
+              onKeyDown={onEnter(() => handleAddItem('mentUsers', newMentUser, setNewMentUser, 'Ment Targets'))}
               className={inputClass}
             />
             <button
@@ -574,8 +622,8 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
           {renderChipList(session.mentUsers, 'mentUsers', 'Ment Targets', '+')}
         </div>
 
-        <div className="rounded-xl border border-edge bg-obsidian/60 p-4">
-          <label htmlFor="add-group-jid" className="mb-2 block text-[11px] font-bold uppercase tracking-wider text-zinc-300">
+        <div>
+          <label htmlFor="add-group-jid" className="mb-2 block text-[11px] font-bold uppercase tracking-wider text-zinc-200 tabular-nums">
             Allowed Groups ({session.allowedGroups?.length || 0})
           </label>
           <div className="flex gap-2">
@@ -585,6 +633,7 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
               placeholder="120363...@g.us"
               value={newGroupJid}
               onChange={(e) => setNewGroupJid(e.target.value)}
+              onKeyDown={onEnter(() => handleAddItem('allowedGroups', newGroupJid, setNewGroupJid, 'Allowed Groups'))}
               className={inputClass}
             />
             <button
@@ -599,8 +648,8 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
           {renderChipList(session.allowedGroups ?? undefined, 'allowedGroups', 'Allowed Groups')}
         </div>
 
-        <div className="rounded-xl border border-edge bg-obsidian/60 p-4">
-          <label htmlFor="add-owner" className="mb-2 block text-[11px] font-bold uppercase tracking-wider text-zinc-300">
+        <div>
+          <label htmlFor="add-owner" className="mb-2 block text-[11px] font-bold uppercase tracking-wider text-zinc-200 tabular-nums">
             Bot Owners ({session.owners?.length || 0})
           </label>
           <div className="flex gap-2">
@@ -610,6 +659,7 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
               placeholder="Phone number"
               value={newOwner}
               onChange={(e) => setNewOwner(e.target.value)}
+              onKeyDown={onEnter(() => handleAddItem('owners', newOwner, setNewOwner, 'Bot Owners'))}
               className={inputClass}
             />
             <button
@@ -624,8 +674,8 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
           {renderChipList(session.owners, 'owners', 'Bot Owners', '+')}
         </div>
 
-        <div className="rounded-xl border border-edge bg-obsidian/60 p-4">
-          <label htmlFor="add-monitor" className="mb-2 block text-[11px] font-bold uppercase tracking-wider text-zinc-300">
+        <div>
+          <label htmlFor="add-monitor" className="mb-2 block text-[11px] font-bold uppercase tracking-wider text-zinc-200 tabular-nums">
             Monitors ({session.monitors?.length || 0})
           </label>
           <div className="flex gap-2">
@@ -635,6 +685,7 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
               placeholder="Phone number"
               value={newMonitor}
               onChange={(e) => setNewMonitor(e.target.value)}
+              onKeyDown={onEnter(() => handleAddItem('monitors', newMonitor, setNewMonitor, 'Monitors'))}
               className={inputClass}
             />
             <button
@@ -649,8 +700,8 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
           {renderChipList(session.monitors, 'monitors', 'Monitors', '+')}
         </div>
 
-        <div className="rounded-xl border border-edge bg-obsidian/60 p-4">
-          <label htmlFor="add-blocked" className="mb-2 block text-[11px] font-bold uppercase tracking-wider text-zinc-300">
+        <div>
+          <label htmlFor="add-blocked" className="mb-2 block text-[11px] font-bold uppercase tracking-wider text-zinc-200 tabular-nums">
             Blocked ({session.blocked?.length || 0})
           </label>
           <div className="flex gap-2">
@@ -660,6 +711,7 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
               placeholder="Phone number"
               value={newBlocked}
               onChange={(e) => setNewBlocked(e.target.value)}
+              onKeyDown={onEnter(() => handleAddItem('blocked', newBlocked, setNewBlocked, 'Blocked Users'))}
               className={inputClass}
             />
             <button
@@ -674,8 +726,8 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
           {renderChipList(session.blocked, 'blocked', 'Blocked Users', '+')}
         </div>
 
-        <div className="rounded-xl border border-edge bg-obsidian/60 p-4">
-          <label htmlFor="add-muted" className="mb-2 block text-[11px] font-bold uppercase tracking-wider text-zinc-300">
+        <div>
+          <label htmlFor="add-muted" className="mb-2 block text-[11px] font-bold uppercase tracking-wider text-zinc-200 tabular-nums">
             Muted ({session.muted?.length || 0})
           </label>
           <div className="flex gap-2">
@@ -685,6 +737,7 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
               placeholder="Phone number"
               value={newMuted}
               onChange={(e) => setNewMuted(e.target.value)}
+              onKeyDown={onEnter(() => handleAddItem('muted', newMuted, setNewMuted, 'Muted Users'))}
               className={inputClass}
             />
             <button
@@ -699,8 +752,8 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
           {renderChipList(session.muted, 'muted', 'Muted Users', '+')}
         </div>
 
-        <div className="md:col-span-2 rounded-xl border border-edge bg-obsidian/60 p-4">
-          <label htmlFor="add-htr-target" className="mb-2 block text-[11px] font-bold uppercase tracking-wider text-rose-300">
+        <div className="md:col-span-2 border-t border-edge pt-4">
+          <label htmlFor="add-htr-target" className="mb-2 block text-[11px] font-bold uppercase tracking-wider text-rose-300 tabular-nums">
             HTR Targets ({session.htrTargets?.length || 0})
           </label>
           <div className="flex gap-2">
@@ -710,6 +763,7 @@ export const BotConfigPanel: React.FC<BotConfigPanelProps> = ({ session }) => {
               placeholder="Target phone number"
               value={newHtrTarget}
               onChange={(e) => setNewHtrTarget(e.target.value)}
+              onKeyDown={onEnter(() => handleAddItem('htrTargets', newHtrTarget, setNewHtrTarget, 'HTR Targets'))}
               className={inputClass}
             />
             <button

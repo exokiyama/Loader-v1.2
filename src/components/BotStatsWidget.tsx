@@ -57,28 +57,33 @@ export const BotStatsWidget: React.FC<BotStatsWidgetProps> = ({ session }) => {
   ];
 
   return (
-    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-      {cards.map((card) => {
+    <section
+      aria-label="Session Statistics"
+      className="grid grid-cols-2 lg:grid-cols-4 overflow-hidden rounded-2xl border border-edge bg-charcoal divide-y lg:divide-y-0 lg:divide-x divide-edge"
+    >
+      {cards.map((card, idx) => {
         const Icon = card.icon;
+        const mobileColBorder = idx % 2 === 1 ? 'border-l border-edge lg:border-l-0' : '';
         return (
           <div
             key={card.label}
-            className="rounded-2xl border border-edge bg-charcoal p-4 sm:p-5 flex items-center gap-3.5 shadow-lg transition-colors hover:border-edge-strong"
+            className={`p-4 sm:p-5 flex items-center gap-3.5 transition-colors hover:bg-surface/70 ${mobileColBorder}`}
           >
-            <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border ${card.iconClass}`}>
-              <Icon className="h-5 w-5" />
+            <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${card.iconClass}`}>
+              <Icon className="h-4.5 w-4.5" />
             </div>
             <div className="min-w-0">
-              <p className="truncate text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+              <p className="truncate text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
                 {card.label}
               </p>
-              <p className="mt-0.5 font-display text-xl sm:text-2xl font-bold text-white">
+              <p className="mt-0.5 font-display text-xl sm:text-2xl font-bold text-white tabular-nums">
                 {card.value}
               </p>
             </div>
           </div>
         );
       })}
-    </div>
+    </section>
   );
 };
+

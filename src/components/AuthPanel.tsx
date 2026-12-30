@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { api } from '../lib/api';
 import {
   AlertCircle,
+  Eye,
+  EyeOff,
   KeyRound,
   LogIn,
   Mail,
@@ -25,6 +27,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({ onAuthSuccess }) => {
   const [email, setEmail] = useState('');
   const [usernameOrEmail, setUsernameOrEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -33,6 +36,14 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({ onAuthSuccess }) => {
     if (isRegister) {
       if (!username.trim() || !email.trim() || !password) {
         setErrorMsg('Please fill in username, email, and password.');
+        return;
+      }
+      if (username.trim().length < 3 || username.trim().length > 32) {
+        setErrorMsg('Username must be between 3 and 32 characters.');
+        return;
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+        setErrorMsg('Please enter a valid email address.');
         return;
       }
       if (password.length < 8) {
@@ -83,6 +94,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({ onAuthSuccess }) => {
             <img
               src="/assets/branding/yuji-accent.webp"
               alt="Yuji Itadori — Haxtanx-Loader V1.2"
+              referrerPolicy="no-referrer"
               onError={() => setHeroImgFailed(true)}
               className="absolute inset-0 h-full w-full object-cover object-center opacity-80 transition-transform duration-700"
             />
@@ -185,7 +197,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({ onAuthSuccess }) => {
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={handleSubmit} noValidate className="space-y-4">
             {isRegister ? (
               <>
                 <div>
@@ -267,14 +279,23 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({ onAuthSuccess }) => {
                 <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
                 <input
                   id="auth-password"
-                  type="password"
+                  type={showPassword ? 'text' : 'password'}
                   autoComplete={isRegister ? 'new-password' : 'current-password'}
                   placeholder={isRegister ? 'Minimum 8 characters' : 'Enter your password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   disabled={loading}
-                  className="h-11 w-full rounded-xl border border-edge bg-obsidian pl-10 pr-3.5 text-xs text-white placeholder:text-zinc-600 transition-colors focus:border-violet-500 disabled:opacity-50"
+                  className="h-11 w-full rounded-xl border border-edge bg-obsidian pl-10 pr-11 text-xs text-white placeholder:text-zinc-600 transition-colors focus:border-violet-500 disabled:opacity-50"
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  disabled={loading}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-zinc-500 hover:text-zinc-200 transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
               </div>
             </div>
 
