@@ -16,21 +16,21 @@ test('normalizes Pakistan local and international phone formats', () => {
 
 test('returns only a validated ACTIVE verdict', async () => {
   const result = await checkBanStatus('03001234567', 'test-secret', async () =>
-    new Response(JSON.stringify({ status: 'ACTIVE', isBanned: false }), { status: 200 })
+    new Response(JSON.stringify({ status: 'success', data: { status: 'ACTIVE', isBanned: false, reason: 'incorrect', violation_code: null, violation_type: null } }), { status: 200 })
   );
-  assert.deepEqual(result, { number: '923001234567', status: 'ACTIVE', isBanned: false });
+  assert.deepEqual(result, { number: '923001234567', status: 'ACTIVE', isBanned: false, reason: 'incorrect' });
   assert.match(formatBanCheckReport(result), /Status: ACTIVE/);
 });
 
 test('maps documented violation codes for a BANNED verdict', async () => {
   const result = await checkBanStatus('923001234567', 'test-secret', async () =>
-    new Response(JSON.stringify({
+    new Response(JSON.stringify({ status: 'success', data: {
       status: 'BANNED',
       isBanned: true,
       reason: 'Policy violation',
       violation_code: 15,
       violation_type: 'untrusted server value'
-    }), { status: 200 })
+    } }), { status: 200 })
   );
   assert.equal(result.status, 'BANNED');
   assert.equal(result.violation_code, '15');
@@ -40,9 +40,10 @@ test('maps documented violation codes for a BANNED verdict', async () => {
 
 test('rejects contradictory, incomplete, and malformed API responses', async () => {
   const cases = [
-    { status: 'ACTIVE', isBanned: true },
-    { status: 'BANNED', isBanned: false },
-    { status: 'UNKNOWN', isBanned: false },
+    { status: 'success', data: { status: 'ACTIVE', isBanned: true } },
+    { status: 'success', data: { status: 'BANNED', isBanned: false } },
+    { status: 'success', data: { status: 'UNKNOWN', isBanned: false } },
+    { status: 'success' },
     null
   ];
   for (const payload of cases) {
@@ -78,7 +79,7 @@ test('does not include the API key in the request result or formatted report', a
   let requestedUrl = '';
   const result = await checkBanStatus('923001234567', secret, async input => {
     requestedUrl = String(input);
-    return new Response(JSON.stringify({ status: 'ACTIVE', isBanned: false }), { status: 200 });
+    return new Response(JSON.stringify({ status: 'success', data: { status: 'ACTIVE', isBanned: false, reason: 'incorrect' } }), { status: 200 });
   });
   assert.ok(requestedUrl.includes(encodeURIComponent(secret)));
   assert.ok(!JSON.stringify(result).includes(secret));
