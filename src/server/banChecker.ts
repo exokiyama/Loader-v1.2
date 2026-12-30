@@ -22,7 +22,7 @@ export function normalizeBanCheckNumber(input: string): string | null {
 const violationTypes: Record<string, string> = {
   '15': 'Permanent',
   '21': 'Temporary',
-  '14': 'Review Not Requested'
+  '14': 'Banned - Review Not Requested (Violation 14)'
 };
 
 export async function checkBanStatus(
@@ -43,18 +43,25 @@ export async function checkBanStatus(
     if (!response.ok) throw new Error(`Ban checker API returned HTTP ${response.status}`);
     const payload: unknown = await response.json();
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Invalid API response');
-    const data = payload as Record<string, unknown>;
+    const envelope = payload as Record<string, unknown>;
+    if (typeof envelope.status !== 'string' || envelope.status.toLowerCase() !== 'success') {
+      throw new Error('Ban checker API request was not successful');
+    }
+    if (!envelope.data || typeof envelope.data !== 'object' || Array.isArray(envelope.data)) {
+      throw new Error('Invalid API response');
+    }
+    const data = envelope.data as Record<string, unknown>;
     const status = typeof data.status === 'string' ? data.status.toUpperCase() : '';
     if (data.isBanned === true && status === 'BANNED') {
       const code = typeof data.violation_code === 'string' || typeof data.violation_code === 'number' ? String(data.violation_code) : '';
       return {
         number: normalized, status: 'BANNED', isBanned: true,
         ...(typeof data.reason === 'string' ? { reason: data.reason.slice(0, 240) } : {}),
-        ...(code ? { violation_code: code, violation_type: violationTypes[code] || (typeof data.violation_type === 'string' ? data.violation_type.slice(0, 80) : 'Unknown') } : {})
+        ...(code ? { violation_code: code, violation_type: violationTypes[code] || (typeof data.violation_type === 'string' ? data.violation_type.slice(0, 120) : 'Unknown') } : {})
       };
     }
     if (data.isBanned === false && status === 'ACTIVE') {
-      return { number: normalized, status: 'ACTIVE', isBanned: false };
+      return { number: normalized, status: 'ACTIVE', isBanned: false, ...(typeof data.reason === 'string' ? { reason: data.reason.slice(0, 240) } : {}) };
     }
     throw new Error('API returned an invalid or contradictory ban status');
   } catch (error) {
@@ -70,16 +77,18 @@ export function formatBanCheckReport(result: BanCheckResult): string {
     '乂 𝑯𝑨𝑿𝑻𝑨𝑵𝑿 𝑩𝑨𝑵 𝑪𝑯𝑬𝑪𝑲𝑬𝑹',
     '',
     '╭━━〔 𝑩𝑨𝑵 𝑹𝑬𝑷𝑶𝑹𝑻 〕━━╮',
-    `┃ ◈ Number: ${result.number}`,
-    `┃ ◈ Status: ${result.status}`
+    '┃ 👤 Owner: 𝑯𝑨𝑿𝑻𝑨𝑵𝑿',
+    `┃ 📱 Number: ${result.number}`,
+    `┃ 📊 WhatsApp Status: ${result.status}`,
+    `┃ 🛡️ Ban Status: ${result.isBanned ? 'BANNED' : 'NOT BANNED'}`
   ];
   if (result.status === 'BANNED') {
-    lines.push(`┃ ◈ Reason: ${result.reason || 'Not provided'}`);
-    lines.push(`┃ ◈ Violation: ${result.violation_code || 'Unknown'}`);
-    lines.push(`┃ ◈ Type: ${result.violation_type || 'Unknown'}`);
-    lines.push('╰━━━━━━━━━━━━━━━━━━╯', '', '『 𝓑𝓐𝓝𝓝𝓔𝓓 𝓑𝓨 𝓓𝓐𝓓𝓓𝓨 𝓗𝓐𝓜𝓩𝓐 父 ꒱)');
+    lines.push(`┃ ⚠️ Reason: ${result.reason || 'Not provided'}`);
+    lines.push(`┃ 🔎 Violation Code: ${result.violation_code || 'N/A'}`);
+    lines.push(`┃ 📋 Violation Type: ${result.violation_type || 'N/A'}`);
+    lines.push('╰━━━━━━━━━━━━━━━━━━╯');
   } else {
-    lines.push('╰━━━━━━━━━━━━━━━━━━╯', '', '『 𝒯𝐻𝐼𝒮 𝒰𝒮𝐸𝑅 𝒲𝐼𝐿𝐿 𝐵𝐸 𝐵𝒜𝒩𝒩𝐸𝒟 𝒮𝒪𝒪𝒩 𝒟𝒜𝒟𝒟𝒴 𝐻𝒜𝑀𝒵𝒜 父 ꒱');
+    lines.push(`┃ ⚠️ Reason: ${result.reason || 'N/A'}`, '┃ 🔎 Violation Code: N/A', '┃ 📋 Violation Type: N/A', '╰━━━━━━━━━━━━━━━━━━╯');
   }
   return lines.join('\n');
 }

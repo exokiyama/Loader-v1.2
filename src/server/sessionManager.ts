@@ -1075,6 +1075,13 @@ export class WhatsAppBotInstance {
           this.emitStatus('Connected');
           await this.addLog('success', `Connection established! Linked account: +${botNum || 'unknown'} (auto-registered as owner).`);
 
+          const connectedConfig = await this.getSessionConfig(true);
+          if (connectedConfig?.alwaysOnline) {
+            await sock.sendPresenceUpdate('available').catch((err: any) => {
+              this.addLog('warn', `Always-online presence restore failed: ${err?.message || 'WhatsApp rejected presence update'}`).catch(() => {});
+            });
+          }
+
           // Process any messages buffered during the connecting->connected transition
           this.flushPendingMessages(generation).catch((err) => {
             console.error(`[Session ${this.sessionId}] flushPendingMessages error:`, err?.message || err);
@@ -2255,11 +2262,17 @@ export class WhatsAppBotInstance {
         const value = args[1]?.toLowerCase();
         if (!['on', 'off'].includes(value || '')) return reply(`❌ Usage: ${prefix}online on|off`);
         const enabled = value === 'on';
-        await updateDoc(sessionRef, { alwaysOnline: enabled });
+        const saved = await updateDoc(sessionRef, { alwaysOnline: enabled });
+        if (saved?.ok === false) return reply('❌ Could not save the online setting. Please try again.');
         if (this.sock && this.isConnected) {
-          await this.sock.sendPresenceUpdate(enabled ? 'available' : 'unavailable').catch(() => {});
+          try {
+            await this.sock.sendPresenceUpdate(enabled ? 'available' : 'unavailable');
+          } catch (error: any) {
+            await reply(`⚠️ Setting saved, but WhatsApp presence update failed: ${error?.message || 'connection error'}`);
+            break;
+          }
         }
-        await reply(enabled ? '🟢 Always-online presence enabled for this connection.' : '⚫ Always-online presence disabled.');
+        await reply(enabled ? '🟢 Always-online presence enabled.' : '⚫ Always-online presence disabled.');
         break;
       }
 
@@ -2317,18 +2330,36 @@ export class WhatsAppBotInstance {
         break;
 
       case 'addmonitor': {
-        const phone = args[1]?.replace(/\D/g, '');
-        if (!phone) return reply('❌ Provide phone.');
+        const rawTarget = extractMentionedJids(msg)[0] || extractQuotedParticipant(msg);
+        let phone = normalizePhoneNumber(args[1] || '');
+        if (!phone && rawTarget) {
+          const resolved = await this.identityStore.resolveJid(rawTarget, this.sock, isGroup ? chatJid : null);
+          phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
+        }
+        if (!phone && args[1]) {
+          const resolved = await this.identityStore.resolvePhoneNumber(args[1], this.sock);
+          phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
+        }
+        if (!phone) return reply('❌ Mention, reply to a user, or provide a valid WhatsApp number.');
         const updated = Array.from(new Set([...(config.monitors || []), phone]));
         await updateDoc(sessionRef, { monitors: updated });
-        await reply(`✅ Now monitoring +${phone} for auto-pings.`);
+        await reply(`✅ Now monitoring +${phone}.`);
         break;
       }
 
       case 'removemonitor': {
-        const phone = args[1]?.replace(/\D/g, '');
-        if (!phone) return reply('❌ Provide phone.');
-        const updated = (config.monitors || []).filter(o => o !== phone);
+        const rawTarget = extractMentionedJids(msg)[0] || extractQuotedParticipant(msg);
+        let phone = normalizePhoneNumber(args[1] || '');
+        if (!phone && rawTarget) {
+          const resolved = await this.identityStore.resolveJid(rawTarget, this.sock, isGroup ? chatJid : null);
+          phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
+        }
+        if (!phone && args[1]) {
+          const resolved = await this.identityStore.resolvePhoneNumber(args[1], this.sock);
+          phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
+        }
+        if (!phone) return reply('❌ Mention, reply to a user, or provide a valid WhatsApp number.');
+        const updated = (config.monitors || []).filter(o => !this.identityStore.areSameIdentity(o, phone!));
         await updateDoc(sessionRef, { monitors: updated });
         await reply(`✅ Stopped monitoring +${phone}.`);
         break;
@@ -2336,26 +2367,29 @@ export class WhatsAppBotInstance {
 
       case 'mute': {
         if (!isGroup) return reply('❌ This command must be executed within WhatsApp groups.');
-        const tJidRaw = msg.message?.extendedTextMessage?.contextInfo?.mentionedJid?.[0] || 
-                     msg.message?.extendedTextMessage?.contextInfo?.participant;
-        const tJid = normalizeJid(tJidRaw);
-        if (!tJid) return reply('⚠️ Mention or reply to a user to mute/track.');
-        const entry = tJid.endsWith('@s.whatsapp.net') ? extractUserPart(tJid) : tJid;
-        const updated = Array.from(new Set([...(config.muted || []), entry]));
+        const rawTarget = extractMentionedJids(msg)[0] || extractQuotedParticipant(msg);
+        if (!rawTarget) return reply('⚠️ Mention or reply to a user to mute/track.');
+        const resolved = await this.identityStore.resolveJid(rawTarget, this.sock, chatJid);
+        const targetJid = resolved?.jid || normalizeJid(rawTarget);
+        const phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
+        if (!targetJid || !phone) return reply('⚠️ Could not resolve this LID to a verified WhatsApp number.');
+        const updated = Array.from(new Set([...(config.muted || []), phone]));
         await updateDoc(sessionRef, { muted: updated });
-        await reply(`✅ Muted and registered auto-responders for @${extractUserPart(tJid)}`, [tJid]);
+        await reply(`✅ Muted @${phone}`, [targetJid]);
         break;
       }
 
       case 'unmute': {
         if (!isGroup) return reply('❌ This command must be executed within groups.');
-        const tJidRaw = msg.message?.extendedTextMessage?.contextInfo?.mentionedJid?.[0] || 
-                     msg.message?.extendedTextMessage?.contextInfo?.participant;
-        const tJid = normalizeJid(tJidRaw);
-        if (!tJid) return reply('⚠️ Mention or reply to a user.');
-        const updated = (config.muted || []).filter(p => !this.identityStore.areSameIdentity(p, tJid));
+        const rawTarget = extractMentionedJids(msg)[0] || extractQuotedParticipant(msg);
+        if (!rawTarget) return reply('⚠️ Mention or reply to a user.');
+        const resolved = await this.identityStore.resolveJid(rawTarget, this.sock, chatJid);
+        const targetJid = resolved?.jid || normalizeJid(rawTarget);
+        const phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
+        if (!targetJid || !phone) return reply('⚠️ Could not resolve this LID to a verified WhatsApp number.');
+        const updated = (config.muted || []).filter(p => !this.identityStore.areSameIdentity(p, phone));
         await updateDoc(sessionRef, { muted: updated });
-        await reply(`✅ Unmuted and deactivated triggers for @${extractUserPart(tJid)}`, [tJid]);
+        await reply(`✅ Unmuted @${phone}`, [targetJid]);
         break;
       }
 
@@ -2364,8 +2398,17 @@ export class WhatsAppBotInstance {
         break;
 
       case 'block': {
-        const phone = args[1]?.replace(/\D/g, '');
-        if (!phone) return reply('❌ Provide phone.');
+        const rawTarget = extractMentionedJids(msg)[0] || extractQuotedParticipant(msg);
+        let phone = normalizePhoneNumber(args[1] || '');
+        if (!phone && rawTarget) {
+          const resolved = await this.identityStore.resolveJid(rawTarget, this.sock, isGroup ? chatJid : null);
+          phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
+        }
+        if (!phone && args[1]) {
+          const resolved = await this.identityStore.resolvePhoneNumber(args[1], this.sock);
+          phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
+        }
+        if (!phone) return reply('❌ Mention, reply to a user, or provide a valid WhatsApp number.');
         const updated = Array.from(new Set([...(config.blocked || []), phone]));
         await updateDoc(sessionRef, { blocked: updated });
         await reply(`✅ Blocked +${phone} from triggering replies.`);
@@ -2373,9 +2416,18 @@ export class WhatsAppBotInstance {
       }
 
       case 'unblock': {
-        const phone = args[1]?.replace(/\D/g, '');
-        if (!phone) return reply('❌ Provide phone.');
-        const updated = (config.blocked || []).filter(o => o !== phone);
+        const rawTarget = extractMentionedJids(msg)[0] || extractQuotedParticipant(msg);
+        let phone = normalizePhoneNumber(args[1] || '');
+        if (!phone && rawTarget) {
+          const resolved = await this.identityStore.resolveJid(rawTarget, this.sock, isGroup ? chatJid : null);
+          phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
+        }
+        if (!phone && args[1]) {
+          const resolved = await this.identityStore.resolvePhoneNumber(args[1], this.sock);
+          phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
+        }
+        if (!phone) return reply('❌ Mention, reply to a user, or provide a valid WhatsApp number.');
+        const updated = (config.blocked || []).filter(o => !this.identityStore.areSameIdentity(o, phone!));
         await updateDoc(sessionRef, { blocked: updated });
         await reply(`✅ Unblocked +${phone}.`);
         break;
