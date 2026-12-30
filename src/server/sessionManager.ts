@@ -42,6 +42,8 @@ import {
   CUSTOM_PAIRING_CODE,
   SessionIdentityStore,
   extractUserPart,
+  extractMentionedJids,
+  extractQuotedParticipant,
   isOwnerIdentity,
   normalizeJid,
   normalizePhoneNumber,
@@ -1747,11 +1749,11 @@ export class WhatsAppBotInstance {
         if (!fs.existsSync(imagePath)) throw new Error('Command artwork is unavailable');
         const imageBuffer = fs.readFileSync(imagePath);
         if (!imageBuffer || imageBuffer.length === 0) throw new Error('Command artwork is empty');
+        const combinedCaption = [caption, bodyText].filter(Boolean).join('\n\n');
         await this.sendSafe(chatJid, {
           image: imageBuffer,
-          caption: caption.slice(0, 1024)
+          caption: combinedCaption.slice(0, 1024)
         }, { quoted: msg });
-        if (bodyText) await reply(bodyText);
       } catch {
         await reply([caption, bodyText].filter(Boolean).join('\n\n'));
       }
@@ -2061,7 +2063,7 @@ export class WhatsAppBotInstance {
         const runId = ++this.hxGeneration;
         let sentCount = 0;
         const maxSends = 5;
-        const delaySec = Math.min(3600, Math.max(10, Number(config.delays?.hx) || 30));
+        const delaySec = Math.min(3600, Math.max(2, Number(config.delays?.hx) || 30));
         const isCurrentHxRun = () =>
           this.hxActive
           && this.hxGeneration === runId
@@ -2246,10 +2248,17 @@ export class WhatsAppBotInstance {
         break;
 
       case 'addowner': {
-        const phone = normalizePhoneNumber(args[1] || '');
-        if (!phone) return reply('❌ Please specify a valid international phone number (7-15 digits with country code).');
+        const mentioned = extractMentionedJids(msg);
+        const quoted = extractQuotedParticipant(msg);
+        const rawTarget = mentioned[0] || quoted;
+        let phone = normalizePhoneNumber(args[1] || '');
+        if (!phone && rawTarget) {
+          const resolved = await this.identityStore.resolveJid(rawTarget, this.sock, isGroup ? chatJid : null);
+          phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
+        }
+        if (!phone) return reply(`❌ Mention a WhatsApp user, reply to their message, or provide an international number.`);
         const currentOwners = Array.isArray(config.owners) ? config.owners : [];
-        const already = currentOwners.some(o => this.identityStore.areSameIdentity(o, phone));
+        const already = currentOwners.some(o => this.identityStore.areSameIdentity(o, phone!));
         const updated = already ? currentOwners : [...currentOwners, phone];
         await updateDoc(sessionRef, { owners: updated });
         await reply(already ? `ℹ️ +${phone} is already registered as an owner.` : `✅ Added +${phone} to the bot owner registry.`);
@@ -2529,8 +2538,8 @@ export class WhatsAppBotInstance {
           const secs = parseInt(secsStr, 10);
           
           const allowedTypes = ['ment', 'hax', 'lpc', 'leak', 'htr', 'temp', 'hx'];
-          if (!type || !allowedTypes.includes(type) || !Number.isInteger(secs) || secs < 10 || secs > 3600) {
-            return reply(`❌ Usage: ${prefix}set del [ment|hax|lpc|leak|htr|temp|hx] [10-3600 seconds]\nExample: ${prefix}set del hx 30`);
+          if (!type || !allowedTypes.includes(type) || !Number.isInteger(secs) || secs < 2 || secs > 3600) {
+            return reply(`❌ Usage: ${prefix}set del [ment|hax|lpc|leak|htr|temp|hx] [2-3600 seconds]\nExample: ${prefix}set del hx 30`);
           }
           
           const updatedDelays = {
@@ -2660,10 +2669,22 @@ export class WhatsAppBotInstance {
 
       case 'temp': {
         const action = args[1]?.toLowerCase();
-        const content = args.slice(2).join(' ').trim();
+        const rawAfterPrefix = rawCommandText.trimStart().slice(prefix.length);
+        const rawTempPayload = rawAfterPrefix.replace(/^temp\\s+add(?:[ \\t]|$)/i, '').replace(/^[ \\t]/, '');
+        const quotedMessage = msg?.message?.extendedTextMessage?.contextInfo?.quotedMessage
+          || msg?.message?.imageMessage?.contextInfo?.quotedMessage
+          || msg?.message?.videoMessage?.contextInfo?.quotedMessage;
+        const quotedText = quotedMessage?.conversation
+          || quotedMessage?.extendedTextMessage?.text
+          || quotedMessage?.imageMessage?.caption
+          || quotedMessage?.videoMessage?.caption
+          || '';
+        const content = action === 'add'
+          ? (rawTempPayload.length > 0 ? rawTempPayload : quotedText)
+          : args.slice(2).join(' ').trim();
         
         if (action === 'add') {
-          if (!content) return reply(`❌ Usage: ${prefix}temp add [text]`);
+          if (!content) return reply(`❌ Send text after ${prefix}temp add or reply to a text message.`);
           const expectedConnGen = this.connectGeneration;
           const { result, total } = await appendSessionTempText(this.sessionId, content, {
             expectedLifecycleEpoch: this.lifecycleEpoch,
