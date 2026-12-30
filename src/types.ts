@@ -17,6 +17,7 @@ export interface BotDelays {
   lpc?: number;
   htr?: number;
   temp?: number;
+  hx?: number;
 }
 
 export interface LeakImage {
