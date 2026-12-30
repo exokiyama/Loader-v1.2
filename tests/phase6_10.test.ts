@@ -37,6 +37,8 @@ test('Phase 6: botFormatter renders clean Haxtanx-Loader V1.2 cards with zero th
   assert.match(ping, /Alpha Node \(sess_1\)/);
   assert.match(ping, /Active loops: 2/);
   assert.match(ping, /GROUP/);
+  assert.ok(!ping.includes('`!'));
+  assert.ok(!ping.includes('╭━━'));
 
   const menu = formatMenuMessage({
     prefix: '!',
@@ -44,8 +46,10 @@ test('Phase 6: botFormatter renders clean Haxtanx-Loader V1.2 cards with zero th
     activeLoops: 1
   });
   assert.ok(menu.caption.includes(BOT_BRAND_NAME));
-  assert.ok(menu.body.includes('!help'));
-  assert.ok(menu.body.includes('!stopall'));
+  assert.ok(menu.body.includes('!𝐡𝐞𝐥𝐩'));
+  assert.ok(menu.body.includes('!𝐬𝐭𝐨𝐩𝐚𝐥𝐥'));
+  assert.ok(!menu.body.includes('`!'));
+  assert.ok(!menu.body.includes('╭━━'));
   assert.ok(menu.body.includes('Active loops: 1'));
 
   const stats = formatStatsMessage({
@@ -66,9 +70,9 @@ test('Phase 6: botFormatter renders clean Haxtanx-Loader V1.2 cards with zero th
   });
   assert.match(stats.body, /OFFLINE/);
   assert.match(stats.body, /1h 1m/);
-  assert.match(stats.body, /\*42\*/);
-  assert.match(stats.body, /\*17\*/);
-  assert.match(stats.body, /\*9\*/);
+  assert.match(stats.body, /Messages received: 42/);
+  assert.match(stats.body, /Replies dispatched: 17/);
+  assert.match(stats.body, /Commands processed: 9/);
 
   const pairing = formatNodePairingCard('Bot_2_abcd', '923001234567', '1234-5678');
   assert.match(pairing, /NODE ACTIVATED/);
@@ -86,23 +90,23 @@ test('Phase 6: botFormatter renders clean Haxtanx-Loader V1.2 cards with zero th
 
 test('Phase 6: help supports overview, topic filtering, aliases, and unknown-topic fallback', () => {
   const overview = formatHelpMessage({ prefix: '$', maxLpcTargets: 5 });
-  assert.ok(overview.body.includes('$help'));
-  assert.ok(overview.body.includes('$lpc'));
-  assert.ok(overview.body.includes('$autoread on'));
+  assert.ok(overview.body.includes('$𝐡𝐞𝐥𝐩'));
+  assert.ok(overview.body.includes('$𝐥𝐩𝐜'));
+  assert.ok(overview.body.includes('$𝐚𝐮𝐭𝐨𝐫𝐞𝐚𝐝 𝐨𝐧'));
   assert.ok(!overview.body.includes(' — '));
 
   const hxTopic = formatHelpMessage({ prefix: '!', topic: 'hx', maxLpcTargets: 5 });
   assert.ok(hxTopic.caption.includes('HELP (HX)'));
-  assert.ok(hxTopic.body.includes('!hx stop'));
+  assert.ok(hxTopic.body.includes('!𝐡𝐱 𝐬𝐭𝐨𝐩'));
   assert.ok(!hxTopic.body.includes('!addowner'));
 
   const aliasTopic = formatHelpMessage({ prefix: '%', topic: 'wipe', maxLpcTargets: 5 });
   assert.ok(aliasTopic.caption.includes('HELP (TEMP)'));
-  assert.ok(aliasTopic.body.includes('%wipe'));
+  assert.ok(aliasTopic.body.includes('%𝐰𝐢𝐩𝐞'));
 
   const missingTopic = formatHelpMessage({ prefix: '%', topic: 'nonexistent', maxLpcTargets: 5 });
   assert.ok(missingTopic.body.includes('Unknown topic "nonexistent"'));
-  assert.ok(missingTopic.body.includes('%owners'));
+  assert.ok(missingTopic.body.includes('%𝐨𝐰𝐧𝐞𝐫𝐬'));
   assert.ok(!missingTopic.body.includes(' — '));
 });
 
@@ -120,9 +124,11 @@ test('Phase 6: unknown command suggests closest match and all branding artwork e
   assert.ok(BRANDING_ARTWORK_PATHS.includes('public/assets/branding/toji-hero.webp' as any));
 
   const unknown = formatUnknownCommandMessage('%pign', 'pign', '%');
-  assert.ok(unknown.includes('Did you mean: `%ping`?'));
-  assert.ok(unknown.includes('`%menu`'));
-  assert.ok(unknown.includes('`%stopall`'));
+  assert.ok(unknown.includes('Did you mean: %𝐩𝐢𝐧𝐠?'));
+  assert.ok(unknown.includes('%𝐦𝐞𝐧𝐮'));
+  assert.ok(unknown.includes('%𝐬𝐭𝐨𝐩𝐚𝐥𝐥'));
+  assert.ok(!unknown.includes('`%'));
+  assert.ok(!unknown.includes('╭━━'));
 
   for (const rel of BRANDING_ARTWORK_PATHS) {
     const abs = path.join(ROOT, rel);

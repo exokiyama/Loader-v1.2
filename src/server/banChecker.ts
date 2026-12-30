@@ -74,21 +74,17 @@ export async function checkBanStatus(
 
 export function formatBanCheckReport(result: BanCheckResult): string {
   const lines = [
-    '乂 𝑯𝑨𝑿𝑻𝑨𝑵𝑿 𝑩𝑨𝑵 𝑪𝑯𝑬𝑪𝑲𝑬𝑹',
+    '✦ 𝑯𝑨𝑿𝑻𝑨𝑵𝑿 𝑩𝑨𝑵 𝑪𝑯𝑬𝑪𝑲𝑬𝑹',
+    '◈ Owner: 𝑯𝑨𝑿𝑻𝑨𝑵𝑿',
     '',
-    '╭━━〔 𝑩𝑨𝑵 𝑹𝑬𝑷𝑶𝑹𝑻 〕━━╮',
-    '┃ 👤 Owner: 𝑯𝑨𝑿𝑻𝑨𝑵𝑿',
-    `┃ 📱 Number: ${result.number}`,
-    `┃ 📊 WhatsApp Status: ${result.status}`,
-    `┃ 🛡️ Ban Status: ${result.isBanned ? 'BANNED' : 'NOT BANNED'}`
+    `◈ Number  •  ${result.number}`,
+    `◈ WhatsApp Status  •  ${result.status}`,
+    `◈ Ban Status  •  ${result.isBanned ? 'BANNED' : 'NOT BANNED'}`,
+    `◈ Reason  •  ${result.reason || 'N/A'}`,
+    `◈ Violation Code  •  ${result.violation_code || 'N/A'}`,
+    `◈ Violation Type  •  ${result.violation_type || 'N/A'}`,
+    '',
+    '✧ 𝑯𝑨𝑿𝑻𝑨𝑵𝑿 ･ﾟ✧'
   ];
-  if (result.status === 'BANNED') {
-    lines.push(`┃ ⚠️ Reason: ${result.reason || 'Not provided'}`);
-    lines.push(`┃ 🔎 Violation Code: ${result.violation_code || 'N/A'}`);
-    lines.push(`┃ 📋 Violation Type: ${result.violation_type || 'N/A'}`);
-    lines.push('╰━━━━━━━━━━━━━━━━━━╯');
-  } else {
-    lines.push(`┃ ⚠️ Reason: ${result.reason || 'N/A'}`, '┃ 🔎 Violation Code: N/A', '┃ 📋 Violation Type: N/A', '╰━━━━━━━━━━━━━━━━━━╯');
-  }
   return lines.join('\n');
 }
