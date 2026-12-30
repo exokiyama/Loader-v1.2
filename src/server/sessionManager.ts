@@ -47,6 +47,15 @@ import {
   normalizePhoneNumber,
   resolveLpcTargets
 } from './identity.js';
+import {
+  BRANDING_ARTWORK_PATHS,
+  formatHelpMessage,
+  formatMenuMessage,
+  formatNodePairingCard,
+  formatPingCard,
+  formatStatsMessage,
+  formatUnknownCommandMessage
+} from './botFormatter.js';
 
 // Local DB wrapper matching existing session/log helper signatures
 const db = {};
@@ -1140,6 +1149,33 @@ export class WhatsAppBotInstance {
             return;
           }
 
+          if (statusCode === DisconnectReason.forbidden || statusCode === 403 || statusCode === DisconnectReason.multideviceMismatch || statusCode === 411) {
+            reason = statusCode === 403
+              ? 'WhatsApp denied access (Code 403). Re-link this device from the dashboard.'
+              : 'Multi-device session mismatch (Code 411). Re-link this device from the dashboard.';
+            this.isLoggedOut = true;
+            this.pendingPairPhone = null;
+            this.pairingRequestedForPhone = null;
+            this.reconnectAttempts = 0;
+            this.emitStatus('Error', reason);
+            await this.updateConfigFields({ status: 'Error', errorReason: reason }, generation).catch(() => {});
+            await this.addLog('error', `${reason} Auto-reconnect halted.`);
+            if (generation !== this.connectGeneration || this.isLifecycleBlocked()) return;
+            this.shutdown(false);
+            return;
+          }
+
+          if (statusCode === DisconnectReason.badSession || statusCode === 500) {
+            reason = 'Corrupted or rejected session state (Code 500).';
+            this.emitStatus('Error', reason);
+            await this.updateConfigFields({ status: 'Error', errorReason: reason }, generation).catch(() => {});
+            const delayMs = Math.min(Math.pow(2, this.reconnectAttempts) * 15000 + Math.floor(Math.random() * 5000), 300000);
+            this.reconnectAttempts++;
+            await this.addLog('warn', `${reason} Retrying in ${Math.round(delayMs / 1000)}s...`);
+            this.scheduleReconnect(delayMs, generation);
+            return;
+          }
+
           this.emitStatus('Disconnected', reason);
           await this.updateConfigFields({ status: 'Disconnected', errorReason: reason }, generation).catch(() => {});
 
@@ -1180,10 +1216,11 @@ export class WhatsAppBotInstance {
         }
       });
     } catch (err: any) {
-      if (generation !== this.connectGeneration || this.isLifecycleBlocked()) return;
+      if (generation !== this.connectGeneration) return;
       this.isConnected = false;
       this.isConnecting = false;
       this.pairingInFlight = null;
+      if (this.isLifecycleBlocked()) return;
       const msg = err?.message || 'Connection failed';
       await this.addLog('error', `Connection workflow crash: ${msg}`);
       if (generation !== this.connectGeneration || this.isLifecycleBlocked()) return;
@@ -1213,6 +1250,7 @@ export class WhatsAppBotInstance {
         });
       }
     }, delayMs);
+    this.reconnectTimer.unref?.();
   }
 
   private async processMessage(msg: any) {
@@ -1672,6 +1710,15 @@ export class WhatsAppBotInstance {
     senderJid: string,
     config: BotSession
   ) {
+    const cmdStartMs = Date.now();
+    const getActiveLoopCount = () =>
+      (this.isHaxRunning ? 1 : 0)
+      + (this.hxActive ? 1 : 0)
+      + (this.lpcAbortController ? 1 : 0)
+      + this.leakChats.size
+      + this.mentChats.size
+      + this.tempIntervals.size;
+
     const sessionRef = doc(db, 'sessions', this.sessionId);
     await updateDoc(sessionRef, { 'stats.cmds': config.stats.cmds + 1 }).catch(() => {});
     await this.addLog('cmd', `Owner +${senderPhone} executing: "${text}"`);
@@ -1689,24 +1736,22 @@ export class WhatsAppBotInstance {
     };
 
     const replyWithBrandingImage = async (caption: string, bodyText?: string) => {
-      const artwork = [
-        "public/assets/branding/zoro-accent.webp",
-        "public/assets/branding/yuji-accent.webp"
-      ];
       const nextIndex = this.lastCommandImageIndex === 0 ? 1 : 0;
       this.lastCommandImageIndex = nextIndex;
-      const imagePath = path.resolve(process.cwd(), artwork[nextIndex]);
+      const candidatePath = BRANDING_ARTWORK_PATHS[nextIndex] || BRANDING_ARTWORK_PATHS[0];
+      const imagePath = path.resolve(process.cwd(), candidatePath);
 
       try {
-        if (!fs.existsSync(imagePath)) throw new Error("Command artwork is unavailable");
+        if (!fs.existsSync(imagePath)) throw new Error('Command artwork is unavailable');
         const imageBuffer = fs.readFileSync(imagePath);
+        if (!imageBuffer || imageBuffer.length === 0) throw new Error('Command artwork is empty');
         await this.sendSafe(chatJid, {
           image: imageBuffer,
           caption: caption.slice(0, 1024)
         }, { quoted: msg });
         if (bodyText) await reply(bodyText);
-      } catch (err) {
-        await reply([caption, bodyText].filter(Boolean).join("\n\n"));
+      } catch {
+        await reply([caption, bodyText].filter(Boolean).join('\n\n'));
       }
     };
 
@@ -1725,9 +1770,17 @@ export class WhatsAppBotInstance {
       }
 
       case 'ping': {
-        const status = this.isConnected ? "ONLINE" : "OFFLINE";
+        const latencyMs = Date.now() - cmdStartMs;
         await replyWithBrandingImage(
-          `🏓 𝗛𝗔𝗫𝗧𝗔𝗡𝗫 • 𝐏𝐈𝐍𝐆\nConnection: ${status}\nSession: ${config.name}`
+          formatPingCard({
+            isConnected: this.isConnected,
+            sessionName: config.name,
+            sessionId: this.sessionId,
+            latencyMs,
+            activeLoops: getActiveLoopCount(),
+            mode: config.botMode || 'all',
+            prefix: config.prefix || '%'
+          })
         );
         break;
       }
@@ -1809,14 +1862,7 @@ export class WhatsAppBotInstance {
         // Spawn instance and request custom pairing code ONCE without overwriting WS callbacks
         const newSession = SessionManager.getOrCreateInstance(newId);
         newSession.oncePairing(async (pairingCode) => {
-          await reply(`╔════════════════════════╗\n` +
-                      `    🛰️  𝐍𝐎𝐃𝐄  𝐀𝐂𝐓𝐈𝐕𝐀𝐓𝐄🇩\n` +
-                      `╚════════════════════════╝\n` +
-                      `┃ 🆔 𝐍𝐚𝐦𝐞: ${newId.replace('_', ' ')}\n` +
-                      `┃ 📱 𝐍𝐮𝐦: ${phone}\n` +
-                      `┃ 🔑 𝐂𝐨𝐝𝐞: *${pairingCode}*\n` +
-                      `┃ ⏳ Waiting for WhatsApp link...\n` +
-                      `╚════════════════════════╝`);
+          await reply(formatNodePairingCard(newId, phone, pairingCode));
         });
         newSession.connect(phone).catch(async (e: any) => {
           await reply(`❌ Failure generating pairing: ${e.message}. Launch bot via panel.`);
@@ -1826,104 +1872,24 @@ export class WhatsAppBotInstance {
 
       case 'help': {
         const activePrefix = config.prefix || '%';
-        const watermark = getRandomWatermark();
-        const helpText = `╔══════════════════════════╗\n` +
-          `   👑  *𝙃𝘼𝙓𝙏𝘼𝙉𝙓 𝙇𝙊𝘼𝘿𝙀𝙍 𝘽𝙊𝙏*  👑   \n` +
-          `      *𝖣𝖤V𝖤𝖫𝖮𝖯𝖤𝖣 𝖡𝖸 𝖣𝖠𝖣𝖣𝖸 𝖧𝖠𝖬𝖹𝖠*       \n` +
-          `╚══════════════════════════╝\n\n` +
-          `🛡️ *ᴀᴄᴛɪᴠᴇ ᴘʀᴇғɪx:*  \`${activePrefix}\`\n\n` +
-          `👥 *⚙️ 𝘾𝙊𝙉𝙏𝙍𝙊𝙇 & 𝙎𝙀𝙏𝙏𝙄𝙉𝙂𝙎:*\n` +
-          `◽ \`${activePrefix}help\` - Displays this guide\n` +
-          `◽ \`${activePrefix}ping\` - Check live handshake latency\n` +
-          `◽ \`${activePrefix}pre <char>\` - Change prefix (e.g. \`${activePrefix}pre !\`)\n` +
-          `◽ \`${activePrefix}stats\` - View session logs & metrics\n` +
-          `◽ \`${activePrefix}set del <type> <seconds>\` - Set latency delay for [ment|hax|lpc|leak|htr|temp]\n\n` +
-          `👑 *👤 𝙊𝙒𝙉𝙀𝙍𝙎𝙃𝙄𝙋:*\n` +
-          `◽ \`${activePrefix}owners\` - Show registered bot owners\n` +
-          `◽ \`${activePrefix}addowner <phone>\` - Add new admin owner\n` +
-          `◽ \`${activePrefix}removeowner <phone>\` - Remove owner\n\n` +
-          `🎯 *📡 𝙈𝙊𝙉𝙄𝙏𝙊𝙍𝙎:*\n` +
-          `◽ \`${activePrefix}monitors\` - Show auto-reply watch targets\n` +
-          `◽ \`${activePrefix}addmonitor <phone>\` - Add monitor user\n` +
-          `◽ \`${activePrefix}removemonitor <phone>\` - Remove user\n` +
-          `◽ \`${activePrefix}addmtxt <text>\` - Append reply to mon.txt\n` +
-          `◽ \`${activePrefix}rmmtxt <text>\` - Wipe a reply from mon.txt\n\n` +
-          `🚫 *🛑 𝙁𝙄𝙇𝙏𝙀𝙍𝙎 & 𝙈𝙐𝙏𝙀𝙎:*\n` +
-          `◽ \`${activePrefix}blocked\` - View blocked phone list\n` +
-          `◽ \`${activePrefix}block <phone>\` - Stop user from commands\n` +
-          `◽ \`${activePrefix}unblock <phone>\` - Unblock a number\n` +
-          `◽ \`${activePrefix}mute\` - Enable reply trackers (tag user)\n` +
-          `◽ \`${activePrefix}unmute\` - Deactivate reply tracking\n\n` +
-          `⚡ *HX CUSTOM MESSAGE:*\n` +
-          `◽ \`${activePrefix}hx <text>\` - Send formatted custom text (max 5 sends, 30s apart)\n` +
-          `◽ \`${activePrefix}hx stop\` - Stop the active HX loop (60s restart cooldown)\n\n` +
-          `👿 *🔥 𝙃𝘼𝙏𝙀𝙍 𝙎𝙋𝘼𝙈 规:*\n` +
-          `◽ \`hax start\` / \`${activePrefix}hax start\` - Boot fast hater loops (9s/12s/15s)\n` +
-          `◽ \`stop hax\` / \`${activePrefix}hax stop\` - Shutdown hater loops\n` +
-          `◽ \`${activePrefix}addhatxt <text>\` - Append line inside hater.txt\n` +
-          `◽ \`${activePrefix}rmhatxt <text>\` - Remove line from hater.txt\n` +
-          `◽ \`${activePrefix}addtext <text>\` - (Legacy) Append hater line\n` +
-          `◽ \`${activePrefix}addhater <name>\` - Register user name in haters DB\n` +
-          `◽ \`${activePrefix}rmhater <name>\` - Wipe hater name from DB\n` +
-          `◽ \`${activePrefix}haters\` - Show haters database\n\n` +
-          `👿 *🔑 𝙃𝙏𝙍 (𝙃𝘼𝙏𝙀𝙍 𝙏𝘼𝙍𝙂𝙀𝙏 𝙍𝙀𝙎𝙋𝙊𝙉𝘿𝙀𝙍):*\n` +
-          `◽ \`${activePrefix}add htr <phone_or_reply>\` - Auto-tag & reply to this hater number\n` +
-          `◽ \`${activePrefix}rm htr <phone_or_reply>\` - Remove number from HTR auto-reply list\n` +
-          `◽ \`${activePrefix}add hname <name>\` - Set hater target response prefix title\n` +
-          `◽ \`${activePrefix}add hrtext <text>\` - Append custom response text inside htr.txt\n\n` +
-          `⚔️ *💥 𝙇𝙋𝘾 (One-Time Verified Mention):*\n` +
-          `◽ \`.lpc @user\` - Send a single rate-limited mention to verified user(s) (max ${MAX_LPC_TARGETS_PER_CALL})\n` +
-          `◽ \`stop lpc\` / \`stopall\` - Cancel any in-flight LPC mention\n` +
-          `◽ \`${activePrefix}add lptxt <text>\` - Append line inside lpc.txt\n` +
-          `◽ \`${activePrefix}rm lptxt <text>\` - Remove line from lpc.txt\n\n` +
-          `🎯 *🔥 𝙏𝙀𝙈𝙋 𝙎𝙋𝘼𝙈:*\n` +
-          `◽ \`${activePrefix}temp add <text>\` - Register new spam template\n` +
-          `◽ \`${activePrefix}temp start\` - Blast registered templates on delay (5s)\n` +
-          `◽ \`${activePrefix}temp stop\` - Stop active temp loop in this chat\n` +
-          `◽ \`${activePrefix}temp clear\` - Clear active templates database\n\n` +
-          `◽ \`${activePrefix}wipe\` - Stop this session's temp loops and clear its temporary templates only\n` +
-          `🖼️ *🎞️ 𝙇𝙀𝘼𝙆 & 𝙂𝙍𝙊𝙐𝙋𝙎:*\n` +
-          `◽ \`${activePrefix}leak [start|stop]\` - Looping images + texts\n` +
-          `◽ \`${activePrefix}ment [start|stop]\` - Regular loop group tags\n` +
-          `◽ \`${activePrefix}join <group-link>\` - Join group via URL\n` +
-          `◽ \`${activePrefix}left\` - Exit current group immediately\n` +
-          `◽ \`${activePrefix}nuke\` - Groups wipeout\n\n` +
-          `💻 _DADDY HAMZA:_ t.me/haxtanx \n\n` +
-          `${watermark}`;
-        await replyWithBrandingImage(
-          "👑 𝗛𝗔𝗫𝗧𝗔𝗡𝗫 𝐋𝐎𝐀𝐃𝐄𝐑 • 𝐇𝐄𝐋𝐏",
-          helpText
-        );
+        const topic = args[1]?.trim();
+        const { caption, body } = formatHelpMessage({
+          prefix: activePrefix,
+          topic,
+          maxLpcTargets: MAX_LPC_TARGETS_PER_CALL
+        });
+        await replyWithBrandingImage(caption, body);
         break;
       }
 
       case 'menu': {
         const activePrefix = config.prefix || '%';
-        const menuText =
-          `╭━━━〔 𝗛𝗔𝗫𝗧𝗔𝗡𝗫 〕━━━╮\n` +
-          `┃ 𝐋𝐎𝐀𝐃𝐄𝐑 𝐕𝟏.𝟐 • 𝐂𝐎𝐌𝐌𝐀𝐍𝐃 𝐌𝐄𝐍𝐔\n` +
-          `╰━━━━━━━━━━━━━━━━━━╯\n\n` +
-          `⚙️ 𝐂𝐎𝐍𝐓𝐑𝐎𝐋\n` +
-          `◦ ${activePrefix}help • Full command guide\n` +
-          `◦ ${activePrefix}ping • Connection status\n` +
-          `◦ ${activePrefix}stats • Session statistics\n` +
-          `◦ ${activePrefix}pre <char> • Change prefix\n\n` +
-          `👑 𝐎𝐖𝐍𝐄𝐑𝐒 & 𝐀𝐂𝐂𝐄𝐒𝐒\n` +
-          `◦ ${activePrefix}owners • View owners\n` +
-          `◦ ${activePrefix}addowner / ${activePrefix}removeowner • Manage owners\n` +
-          `◦ ${activePrefix}block / ${activePrefix}unblock • Manage blocked users\n\n` +
-          `🎯 𝐀𝐔𝐓𝐎 𝐑𝐄𝐏𝐋𝐘 & 𝐓𝐄𝐗𝐓\n` +
-          `◦ ${activePrefix}monitors • View monitor targets\n` +
-          `◦ ${activePrefix}addmtxt / ${activePrefix}rmmtxt • Manage monitor texts\n` +
-          `◦ ${activePrefix}add htr / ${activePrefix}rm htr • Manage HTR targets\n\n` +
-          `🖼️ 𝐆𝐑𝐎𝐔𝐏 & 𝐋𝐎𝐎𝐏𝐒\n` +
-          `◦ ${activePrefix}leak [start|stop] • Image loop\n` +
-          `◦ ${activePrefix}ment [start|stop] • Mention loop\n` +
-          `◦ ${activePrefix}temp [add|start|stop|clear] • Temp templates\n` +
-          `◦ ${activePrefix}lpc @user • Verified one-time mention\n` +
-          `◦ ${activePrefix}wipe • Clear this session's temp data\n\n` +
-          `Use ${activePrefix}help for the complete command guide.`;
-        await replyWithBrandingImage("👑 𝗛𝗔𝗫𝗧𝗔𝗡𝗫 • 𝐂𝐎𝐌𝐌𝐀𝐍𝐃 𝐌𝐄𝐍𝐔", menuText);
+        const { caption, body } = formatMenuMessage({
+          prefix: activePrefix,
+          sessionName: config.name,
+          activeLoops: getActiveLoopCount()
+        });
+        await replyWithBrandingImage(caption, body);
         break;
       }
 
@@ -2036,7 +2002,8 @@ export class WhatsAppBotInstance {
       }
 
       case 'haters': {
-        await reply(`👿 *REGISTERED TARGETED HATERS LIST*:\n\n` + (config.haterNames?.map((h, i) => `${i + 1}. *${h}*`).join('\n') || 'No haters defined yet. Use %addhater <name> to add!'));
+        const activePrefix = config.prefix || '%';
+        await reply(`👿 *REGISTERED TARGETED HATERS LIST*:\n\n` + (config.haterNames?.map((h, i) => `${i + 1}. *${h}*`).join('\n') || `No haters defined yet. Use ${activePrefix}addhater <name> to add!`));
         break;
       }
 
@@ -2154,7 +2121,7 @@ export class WhatsAppBotInstance {
           await this.persistActiveLoopsState();
           await reply('✅ Legacy Hax loop state cleared.');
         } else {
-          await reply('🚫 *Hax is disabled.* Use %hax stop to clear any legacy loop state.');
+          await reply(`🚫 *Hax is disabled.* Use ${config.prefix || '%'}hax stop to clear any legacy loop state.`);
         }
         break;
       }
@@ -2364,21 +2331,22 @@ export class WhatsAppBotInstance {
       }
 
       case 'stats': {
-        const uptime = Math.floor((Date.now() - config.stats.start) / 1000);
-        const h = Math.floor(uptime / 3600);
-        const m = Math.floor((uptime % 3600) / 60);
-        const textStats = `📊 *BOT CONSOLE STATS* [Session: ${config.name}]\n\n` +
-          `👑 Owner Name: Premium Daddy Hamza\n` +
-          `⏱️ Web Uptime: ${h}h ${m}m\n` +
-          `📨 Messages: ${config.stats.msgs} | Replies: ${config.stats.replies}\n` +
-          `⚡ Commands processed: ${config.stats.cmds}\n` +
-          `👑 Owners registered: ${config.owners?.length || 0}\n` +
-          `🎨 Texts cached: ${config.responseTexts?.length || 0}\n` +
-          `👿 Haters registered: ${config.haterNames?.length || 0}`;
-        await replyWithBrandingImage(
-          `📊 𝗛𝗔𝗫𝗧𝗔𝗡𝗫 • 𝐒𝐄𝐒𝐒𝐈𝐎𝐍 𝐒𝐓𝐀𝐓𝐒\nSession: ${config.name}\nUptime: ${h}h ${m}m\nMessages: ${config.stats.msgs} • Replies: ${config.stats.replies}\nCommands: ${config.stats.cmds}`,
-          textStats
-        );
+        const { caption, body } = formatStatsMessage({
+          sessionName: config.name,
+          sessionId: this.sessionId,
+          prefix: config.prefix || '%',
+          mode: config.botMode || 'all',
+          isConnected: this.isConnected,
+          startMs: config.stats.start,
+          msgs: config.stats.msgs,
+          replies: config.stats.replies,
+          cmds: config.stats.cmds,
+          ownersCount: config.owners?.length || 0,
+          textsCount: config.responseTexts?.length || 0,
+          hatersCount: config.haterNames?.length || 0,
+          activeLoops: getActiveLoopCount()
+        });
+        await replyWithBrandingImage(caption, body);
         break;
       }
 
@@ -2396,7 +2364,7 @@ export class WhatsAppBotInstance {
 
           // Revamp group specs
           await this.sock.groupUpdateSubject(chatJid, '☣️ DOMAIN SHATTERED ☣️').catch(() => {});
-          await this.sock.groupUpdateDescription(chatJid, 'Reclaimed by HAXTANN Bot Dashboard admin. All resistance is futile.').catch(() => {});
+          await this.sock.groupUpdateDescription(chatJid, 'Reclaimed by HAXTANX-LOADER V1.2 admin.').catch(() => {});
           await this.sock.groupSettingUpdate(chatJid, 'locked').catch(() => {});
           await this.sock.groupSettingUpdate(chatJid, 'announcement').catch(() => {});
           await this.sock.groupRevokeInvite(chatJid).catch(() => {});
@@ -2474,7 +2442,7 @@ export class WhatsAppBotInstance {
           await this.persistActiveLoopsState();
           await reply('✅ Leak cascade terminated in this chat.');
         } else {
-          await reply(`🖼️ *Leak Command Guide*:\nUsage: ${prefix} leak [start|stop]\nEdit leak targets and list on the Dashboard!`);
+          await reply(`🖼️ *Leak Command Guide*:\nUsage: ${prefix}leak [start|stop]\nEdit leak targets and list on the Dashboard!`);
         }
         break;
       }
@@ -2518,7 +2486,7 @@ export class WhatsAppBotInstance {
           await this.persistActiveLoopsState();
           await reply('✅ Ment ping loop halted.');
         } else {
-          await reply(`🎯 *Ment Command Guide*:\nUsage: ${prefix} ment [start|stop]\nConfigure target list directly in your Cloud UI!`);
+          await reply(`🎯 *Ment Command Guide*:\nUsage: ${prefix}ment [start|stop]\nConfigure target list directly in your Cloud UI!`);
         }
         break;
       }
@@ -2719,41 +2687,9 @@ export class WhatsAppBotInstance {
 
       default: {
         const activePrefix = config.prefix || '%';
-        const knownCommands = [
-          'add','addbot','addhatxt','addhater','addmtxt','addmonitor','addowner','block',
-          'blocked','help','hx','join','left','leave','leak','lpc','menu','ment','monitors',
-          'mute','nuke','owners','ping','pre','removeowner','removemonitor','rm','rmhatxt',
-          'rmhater','rmmtxt','rmtext','set','stats','stopall','temp','unblock','unmute','wipe'
-        ];
-        const distance = (a: string, b: string): number => {
-          const row = Array.from({ length: b.length + 1 }, (_, i) => i);
-          for (let i = 1; i <= a.length; i++) {
-            let previous = row[0];
-            row[0] = i;
-            for (let j = 1; j <= b.length; j++) {
-              const saved = row[j];
-              row[j] = Math.min(
-                row[j] + 1,
-                row[j - 1] + 1,
-                previous + (a[i - 1] === b[j - 1] ? 0 : 1)
-              );
-              previous = saved;
-            }
-          }
-          return row[b.length];
-        };
-        const suggestion = knownCommands
-          .map(candidate => ({ candidate, score: distance(cmd || '', candidate) }))
-          .filter(item => item.score <= 2)
-          .sort((a, b) => a.score - b.score || a.candidate.localeCompare(b.candidate))[0]?.candidate;
-        const errorLines = [
-          '𝗛𝗔𝘅𝗧𝗮𝗻𝘅 • 𝐂𝐎𝐌𝐌𝐀𝐍𝐃 𝐄𝐑𝐑𝐎𝐑',
-          '✗ Unknown Command',
-          `You entered: ${text.trim()}`,
-          ...(suggestion ? [`Did you mean: ${activePrefix}${suggestion}?`] : []),
-          `Use ${activePrefix}help to see available commands.`
-        ];
-        await replyWithBrandingImage(errorLines.join("\n"));
+        await replyWithBrandingImage(
+          formatUnknownCommandMessage(text, cmd || '', activePrefix)
+        );
         break;
       }
     }
@@ -2815,6 +2751,7 @@ export class WhatsAppBotInstance {
       }
     }, Math.max(1, delaySec) * 1000);
 
+    interval.unref?.();
     this.tempIntervals.set(chatJid, interval);
     return interval;
   }
@@ -2914,6 +2851,7 @@ export class WhatsAppBotInstance {
       }
     }, Math.max(1, delaySec) * 1000);
 
+    timer.unref?.();
     this.leakIntervals.set(chatJid, timer);
     return timer;
   }
@@ -2984,6 +2922,7 @@ export class WhatsAppBotInstance {
       }
     }, Math.max(1, delaySec) * 1000);
 
+    timer.unref?.();
     this.mentIntervals.set(chatJid, timer);
     return timer;
   }

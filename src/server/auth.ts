@@ -669,6 +669,7 @@ export function sanitizeSessionUpdateFields(raw: unknown): Partial<BotSession> |
     if (d.lpc !== undefined) nextDelays.lpc = clamp(d.lpc, 1, 300, 10);
     if (d.htr !== undefined) nextDelays.htr = clamp(d.htr, 1, 120, 2);
     if (d.temp !== undefined) nextDelays.temp = clamp(d.temp, 1, 300, 5);
+    if (d.hx !== undefined) nextDelays.hx = clamp(d.hx, 10, 3600, 30);
     clean.delays = nextDelays;
   }
 

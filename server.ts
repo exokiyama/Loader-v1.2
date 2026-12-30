@@ -94,6 +94,13 @@ app.use(applyStrictCors);
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  if (
+    req.path.startsWith('/api/auth')
+    || req.path.startsWith('/api/sessions')
+    || req.path.startsWith('/api/supabase')
+  ) {
+    res.setHeader('Cache-Control', 'no-store');
+  }
   next();
 });
 
@@ -401,7 +408,9 @@ app.post('/api/sessions/start', requireAuth, requireCsrf, async (req: Authentica
     res.json({ success: true, message: 'Bot session boot requested successfully.' });
   } catch (err) {
     console.error('[REST] Session start error:', err instanceof Error ? err.message : 'unknown');
-    res.status(500).json({ error: 'Failed to start bot session.' });
+    res.status(err instanceof DatabaseReadError ? 503 : 500).json({
+      error: err instanceof DatabaseReadError ? 'Database temporarily unavailable.' : 'Failed to start bot session.'
+    });
   }
 });
 
@@ -604,7 +613,9 @@ app.post('/api/supabase/sessions/create', requireAuth, requireCsrf, async (req: 
     res.status(201).json({ success: true, session: safeSession });
   } catch (err) {
     console.error('[REST] Create session error:', err instanceof Error ? err.message : 'unknown');
-    res.status(500).json({ error: 'Failed to create session profile.' });
+    res.status(err instanceof DatabaseReadError ? 503 : 500).json({
+      error: err instanceof DatabaseReadError ? 'Database temporarily unavailable.' : 'Failed to create session profile.'
+    });
   }
 });
 
@@ -658,7 +669,9 @@ app.post('/api/supabase/sessions/update', requireAuth, requireCsrf, async (req: 
     res.json({ success: true });
   } catch (err) {
     console.error('[REST] Update session error:', err instanceof Error ? err.message : 'unknown');
-    res.status(500).json({ error: 'Failed to update session.' });
+    res.status(err instanceof DatabaseReadError ? 503 : 500).json({
+      error: err instanceof DatabaseReadError ? 'Database temporarily unavailable.' : 'Failed to update session.'
+    });
   }
 });
 
@@ -709,7 +722,9 @@ app.post('/api/supabase/sessions/delete', requireAuth, requireCsrf, async (req: 
     }
   } catch (err) {
     console.error('[REST] Delete session error:', err instanceof Error ? err.message : 'unknown');
-    res.status(500).json({ error: 'Failed to delete session.' });
+    res.status(err instanceof DatabaseReadError ? 503 : 500).json({
+      error: err instanceof DatabaseReadError ? 'Database temporarily unavailable.' : 'Failed to delete session.'
+    });
   }
 });
 
@@ -1045,17 +1060,24 @@ wss.on('connection', (ws) => {
 
 // Self Keep-Alive / Auto Ping loop (Every 5 minutes to maintain WebSockets and avoid cold starts)
 function startAutoPingDaemon() {
-  let hostUrl = process.env.APP_URL || 'http://localhost:3000/api/health';
-  if (hostUrl && !hostUrl.startsWith('http://') && !hostUrl.startsWith('https://')) {
+  let hostUrl = (process.env.APP_URL || 'http://localhost:3000/api/health').trim();
+  if (hostUrl && !hostUrl.includes('://')) {
     hostUrl = 'https://' + hostUrl;
   }
   try {
     const parsed = new URL(hostUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      console.warn('[SYS] Skipping auto-ping loop: APP_URL must use http or https.');
+      return;
+    }
     if (parsed.pathname === '/') {
-      hostUrl = new URL('/api/health', hostUrl).toString();
+      hostUrl = new URL('/api/health', parsed).toString();
+    } else {
+      hostUrl = parsed.toString();
     }
   } catch {
-    // Fallback if parsing fails
+    console.warn('[SYS] Skipping auto-ping loop: invalid APP_URL.');
+    return;
   }
   console.log(`[SYS] Initializing auto-ping warm loop targeting: ${hostUrl}`);
 

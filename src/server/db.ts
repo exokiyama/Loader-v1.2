@@ -291,7 +291,7 @@ if (pgConnString) {
   console.log('[DB] Found Postgres connection string. Initializing Postgres client pool...');
   pgPool = new Pool({
     connectionString: pgConnString,
-    ssl: { rejectUnauthorized: false },
+    ssl: { rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED === 'true' },
     connectionTimeoutMillis: 30000,
     idleTimeoutMillis: 60000,
     max: 5,
@@ -371,7 +371,7 @@ function saveLocalDb(): boolean {
 
   const dbPath = resolveLocalDbPath();
   const parentDir = path.dirname(dbPath);
-  const temporaryPath = `${dbPath}.${process.pid}.${Date.now()}.tmp`;
+  const temporaryPath = `${dbPath}.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   try {
     if (!fs.existsSync(parentDir)) {
       fs.mkdirSync(parentDir, { recursive: true });
@@ -1884,7 +1884,7 @@ export async function getLogs(sessionId: string, limitAmount = 50): Promise<LogE
   } else {
     assertLocalDbReadable('getLogs');
     const list = localDb.bot_logs[sessionId] || [];
-    return list.slice(-limitAmount);
+    return [...list.slice(-limitAmount)].reverse();
   }
 }
 
