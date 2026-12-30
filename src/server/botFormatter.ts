@@ -144,47 +144,28 @@ export interface MenuMessageParams {
 
 export function formatMenuMessage(params: MenuMessageParams): { caption: string; body: string } {
   const p = params.prefix || '%';
-  const caption = `✦ ${BOT_BRAND_NAME} • COMMAND MENU\nSession: ${params.sessionName} • Prefix: ${p}`;
+  const caption = `✦ ${BOT_BRAND_NAME} • COMMAND MENU`;
+  const sections = [
+    ['CONTROL', ['help', 'menu', 'ping', 'stats', 'banchk', 'pre', 'online', 'read', 'autoread', 'stopall']],
+    ['OWNERS', ['owners', 'addowner', 'removeowner']],
+    ['FILTERS', ['blocked', 'block', 'unblock', 'mute', 'unmute']],
+    ['MONITORS', ['monitors', 'addmonitor', 'removemonitor']],
+    ['TEXT & HTR', ['addmtxt', 'rmmtxt', 'add htr', 'rm htr', 'haters', 'addhater', 'rmhater', 'addhatxt', 'rmhatxt']],
+    ['LOOPS & TEMPLATES', ['leak', 'ment', 'hx', 'lpc', 'temp', 'wipe', 'set']],
+    ['GROUPS', ['join', 'left', 'leave', 'nuke']],
+    ['BOT', ['addbot']]
+  ];
   const body = [
     formatHeaderBox('HAXTANX', 'LOADER V1.2 • COMMAND MENU'),
+    `Prefix: ${p} • Session: ${params.sessionName} • Active loops: ${params.activeLoops}`,
     '',
-    `✦ Active prefix: \`${p}\` • Active loops: ${params.activeLoops}`,
+    ...sections.flatMap(([heading, commands]) => [
+      `▸ *${heading}*`,
+      ...(commands as string[]).map(command => `  ◦ \`${p}${command}\``)
+    ]),
     '',
-    '▸ *CONTROL*',
-    `  ◦ \`${p}help [topic]\` — Command guide`,
-    `  ◦ \`${p}ping\` — Live status & latency`,
-    `  ◦ \`${p}stats\` — Session metrics`,
-    `  ◦ \`${p}banchk <number>\` — WhatsApp ban status check`,
-    `  ◦ \`${p}pre <char>\` — Change prefix`,
-    `  ◦ \`${p}online on|off\` — Always-online presence`,
-    `  ◦ \`${p}read on|off\` — Read receipts permission`,
-    `  ◦ \`${p}autoread on|off\` — Auto-mark incoming messages as read`,
-    `  ◦ \`${p}stopall\` — Stop active loops`,
-    '',
-    '▸ *OWNERS & FILTERS*',
-    `  ◦ \`${p}owners\``,
-    `  ◦ \`${p}addowner\``,
-    `  ◦ \`${p}removeowner\``,
-    `  ◦ \`${p}blocked\` • \`${p}block\` • \`${p}unblock\``,
-    `  ◦ \`${p}mute\` • \`${p}unmute\``,
-    '',
-    '▸ *AUTO REPLY & TARGETS*',
-    `  ◦ \`${p}monitors\` • \`${p}addmonitor\` • \`${p}removemonitor\``,
-    `  ◦ \`${p}addmtxt\` • \`${p}rmmtxt\``,
-    `  ◦ \`${p}add htr\` • \`${p}rm htr\` • \`${p}haters\``,
-    '',
-    '▸ *GROUPS, MEDIA & TEMPLATES*',
-    `  ◦ \`${p}leak [start|stop]\` — Image loop`,
-    `  ◦ \`${p}ment [start|stop]\` — Mention loop`,
-    `  ◦ \`${p}hx <text|stop>\` — Bounded custom message`,
-    `  ◦ \`${p}temp [add|start|stop|clear]\` — Temp templates`,
-    `  ◦ \`${p}lpc @user\` — Verified one-time mention`,
-    `  ◦ \`${p}wipe\` — Clear this session's temp data`,
-    '',
-    DIVIDER,
-    `Use \`${p}help\` for the full guide or \`${p}help <topic>\`.`
+    DIVIDER
   ].join('\n');
-
   return { caption, body };
 }
 
@@ -197,173 +178,40 @@ export interface HelpMessageParams {
 export function formatHelpMessage(params: HelpMessageParams): { caption: string; body: string } {
   const p = params.prefix || '%';
   const topic = (params.topic || '').trim().toLowerCase();
-
-  const topics: Record<string, string[]> = {
-    control: [
-      '▸ *CONTROL & SETTINGS*',
-      `  ◦ \`${p}help [topic]\` — Show command guide`,
-      `  ◦ \`${p}menu\` — Compact command menu`,
-      `  ◦ \`${p}ping\` — Check status & handler latency`,
-      `  ◦ \`${p}stats\` — View live session statistics`,
-      `  ◦ \`${p}pre <char>\` — Change command prefix (1–2 chars)`,
-      `  ◦ \`${p}set del <type> <sec>\` — Delay [ment|hax|lpc|leak|htr|temp|hx] (2–3600s)`,
-      `  ◦ \`${p}stopall\` — Stop every active loop in this session`,
-      `  ◦ \`${p}online on|off\` — Always-online presence`,
-      `  ◦ \`${p}read on|off\` — Read receipts permission`,
-      `  ◦ \`${p}autoread on|off\` — Auto-mark incoming messages as read`,
-      `  ◦ \`${p}addbot <phone>\` — Provision a new bot node`
-    ],
-    owners: [
-      '▸ *OWNERSHIP & ACCESS*',
-      `  ◦ \`${p}owners\` — List registered bot owners`,
-      `  ◦ \`${p}addowner\` — Register mentioned/replied user or supplied number`,
-      `  ◦ \`${p}removeowner\` — Remove owner by number`
-    ],
-    monitors: [
-      '▸ *MONITORS & AUTO-REPLY*',
-      `  ◦ \`${p}monitors\` — Show watched monitor numbers`,
-      `  ◦ \`${p}addmonitor <phone>\` — Add a monitor target`,
-      `  ◦ \`${p}removemonitor <phone>\` — Remove a monitor target`,
-      `  ◦ \`${p}addmtxt <text>\` — Append line to this session's mon.txt`,
-      `  ◦ \`${p}rmmtxt <text>\` — Remove exact line from mon.txt`
-    ],
-    filters: [
-      '▸ *FILTERS & MUTES*',
-      `  ◦ \`${p}blocked\` — List blocked phone numbers`,
-      `  ◦ \`${p}block <phone>\` — Ignore triggers from a number`,
-      `  ◦ \`${p}unblock <phone>\` — Remove block entry`,
-      `  ◦ \`${p}mute\` — Reply-track mentioned/quoted user`,
-      `  ◦ \`${p}unmute\` — Stop reply-tracking user`
-    ],
-    hx: [
-      '▸ *HX CUSTOM MESSAGE*',
-      `  ◦ \`${p}hx <text>\` — Send custom message (max 5 sends, configurable interval)`,
-      `  ◦ \`${p}hx stop\` — Stop active HX loop`,
-      `  ◦ \`${p}set del hx <seconds>\` — Configure HX interval (2–3600s)`
-    ],
-    htr: [
-      '▸ *HTR & HATERS*',
-      `  ◦ \`${p}add htr <phone|reply>\` — Auto-tag & reply target`,
-      `  ◦ \`${p}rm htr <phone|reply>\` — Remove HTR target`,
-      `  ◦ \`${p}add hname <name>\` — Set HTR title prefix`,
-      `  ◦ \`${p}add hrtext <text>\` — Append line to this session's htr.txt`,
-      `  ◦ \`${p}add hatxt <text>\` — Append line to this session's hater.txt`,
-      `  ◦ \`${p}rm hatxt <text>\` — Remove exact line from hater.txt`,
-      `  ◦ \`${p}addhater <name>\` / \`${p}rmhater <name>\` / \`${p}haters\``
-    ],
-    lpc: [
-      '▸ *LPC (VERIFIED ONE-TIME MENTION)*',
-      `  ◦ \`${p}lpc @user\` — Single rate-limited mention (max ${params.maxLpcTargets ?? 5} targets)`,
-      `  ◦ \`${p}stoplpc\` / \`${p}stopall\` — Cancel pending LPC lookup`,
-      `  ◦ \`${p}add lptxt <text>\` — Append line to this session's lpc.txt`,
-      `  ◦ \`${p}rm lptxt <text>\` — Remove exact line from lpc.txt`
-    ],
-    banchk: [
-      '▸ *WHATSAPP BAN CHECKER*',
-      `  ◦ \`${p}banchk <number>\` — Check WhatsApp ban status`
-    ],
-    temp: [
-      '▸ *TEMP TEMPLATES & WIPE*',
-      `  ◦ \`${p}temp add <text>\` — Save template for this session`,
-      `  ◦ \`${p}temp start\` — Start session temp loop`,
-      `  ◦ \`${p}temp stop\` — Stop temp loop in this chat`,
-      `  ◦ \`${p}temp clear\` — Clear session temp templates & stop loops`,
-      `  ◦ \`${p}wipe\` — Atomic session-only temp wipe`
-    ],
-    groups: [
-      '▸ *LEAK, MENT & GROUPS*',
-      `  ◦ \`${p}leak [start|stop]\` — Image cascade loop`,
-      `  ◦ \`${p}ment [start|stop]\` — Scheduled mention loop`,
-      `  ◦ \`${p}join <group-link>\` — Join group via invite link`,
-      `  ◦ \`${p}left\` — Leave the current group`,
-      `  ◦ \`${p}nuke\` — Group admin lockdown & cleanup`
-    ]
-  };
-
-  // Friendly aliases for topic lookup
-  const aliasMap: Record<string, string> = {
-    ping: 'control',
-    stats: 'control',
-    menu: 'control',
-    pre: 'control',
-    set: 'control',
-    stopall: 'control',
-    addbot: 'control',
-    owner: 'owners',
-    addowner: 'owners',
-    removeowner: 'owners',
-    monitor: 'monitors',
-    addmonitor: 'monitors',
-    addmtxt: 'monitors',
-    mute: 'filters',
-    unmute: 'filters',
-    block: 'filters',
-    blocked: 'filters',
-    hater: 'htr',
-    haters: 'htr',
-    hax: 'htr',
-    banchk: 'banchk',
-    wipe: 'temp',
-    leak: 'groups',
-    ment: 'groups',
-    join: 'groups',
-    left: 'groups',
-    leave: 'groups',
-    nuke: 'groups'
-  };
-
-  const resolvedTopic = topics[topic] ? topic : aliasMap[topic];
-  if (topic && resolvedTopic) {
-    return {
-      caption: `✦ ${BOT_BRAND_NAME} • HELP (${resolvedTopic.toUpperCase()})`,
-      body: [
-        formatHeaderBox(`HELP • ${resolvedTopic.toUpperCase()}`, `Prefix: ${p}`),
-        '',
-        ...topics[resolvedTopic],
-        '',
-        DIVIDER,
-        `Use \`${p}help\` to view all categories.`
-      ].join('\n')
-    };
-  }
-
-  const allSections = [
-    ...topics.control,
-    '',
-    ...topics.owners,
-    '',
-    ...topics.monitors,
-    '',
-    ...topics.filters,
-    '',
-    ...topics.banchk,
-    '',
-    ...topics.hx,
-    '',
-    ...topics.htr,
-    '',
-    ...topics.lpc,
-    '',
-    ...topics.temp,
-    '',
-    ...topics.groups
+  const sections: Array<[string, string[]]> = [
+    ['CONTROL', ['help', 'menu', 'ping', 'stats', 'banchk', 'pre', 'set', 'online', 'read', 'autoread', 'stopall', 'addbot']],
+    ['OWNERS', ['owners', 'addowner', 'removeowner']],
+    ['MONITORS', ['monitors', 'addmonitor', 'removemonitor', 'addmtxt', 'rmmtxt']],
+    ['FILTERS', ['blocked', 'block', 'unblock', 'mute', 'unmute']],
+    ['HX & HTR', ['hx', 'hax', 'add htr', 'rm htr', 'add hname', 'add hrtext', 'add hatxt', 'rm hatxt', 'addhater', 'rmhater', 'haters']],
+    ['LPC', ['lpc', 'stoplpc', 'add lptxt', 'rm lptxt']],
+    ['TEMPLATES', ['temp', 'wipe']],
+    ['GROUPS', ['leak', 'ment', 'join', 'left', 'leave', 'nuke']]
   ];
-
-  const topicHint = topic
-    ? `Unknown topic "${topic}". Showing full guide.\n\n`
-    : '';
-
-  return {
-    caption: `✦ ${BOT_BRAND_NAME} • HELP GUIDE`,
-    body: [
-      formatHeaderBox('HAXTANX • HELP', `${BOT_BRAND_NAME} • Prefix: ${p}`),
-      '',
-      topicHint + allSections.join('\n'),
-      '',
-      DIVIDER,
-      `Tip: Send \`${p}help <topic>\` (control, owners, monitors, filters, banchk, hx, htr, lpc, temp, groups).`
-    ].join('\n')
+  const aliases: Record<string, string> = {
+    ping: 'CONTROL', stats: 'CONTROL', menu: 'CONTROL', pre: 'CONTROL', set: 'CONTROL',
+    online: 'CONTROL', read: 'CONTROL', autoread: 'CONTROL', banchk: 'CONTROL',
+    owners: 'OWNERS', addowner: 'OWNERS', removeowner: 'OWNERS',
+    monitors: 'MONITORS', addmonitor: 'MONITORS', removemonitor: 'MONITORS',
+    addmtxt: 'MONITORS', rmmtxt: 'MONITORS',
+    blocked: 'FILTERS', block: 'FILTERS', unblock: 'FILTERS', mute: 'FILTERS', unmute: 'FILTERS',
+    hx: 'HX & HTR', hax: 'HX & HTR', htr: 'HX & HTR', haters: 'HX & HTR',
+    lpc: 'LPC', stoplpc: 'LPC', temp: 'TEMPLATES', wipe: 'TEMPLATES',
+    leak: 'GROUPS', ment: 'GROUPS', join: 'GROUPS', left: 'GROUPS', leave: 'GROUPS', nuke: 'GROUPS'
   };
+  const selected = sections.find(([name]) => name.toLowerCase() === topic)?.[0] || aliases[topic];
+  const visible = topic && selected ? sections.filter(([name]) => name === selected) : sections;
+  const body = [
+    formatHeaderBox('HAXTANX • HELP', `${BOT_BRAND_NAME} • Prefix: ${p}`),
+    '',
+    ...visible.flatMap(([heading, commands]) => [
+      `▸ *${heading}*`,
+      ...commands.map(command => `  ◦ \`${p}${command}\``)
+    ]),
+    '',
+    DIVIDER
+  ].join('\n');
+  return { caption: `✦ ${BOT_BRAND_NAME} • HELP`, body };
 }
 
 export interface StatsMessageParams {
