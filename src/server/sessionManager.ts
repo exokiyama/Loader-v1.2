@@ -104,7 +104,9 @@ const updateDoc = async (
     if (res.ok) {
       SessionManager.invalidateSessionCache(docRef.id);
     }
+    return res;
   }
+  return undefined;
 };
 
 const addDoc = async (colRef: any, data: any, expectedLifecycleEpoch?: number) => {
@@ -478,6 +480,8 @@ export class WhatsAppBotInstance {
   private mentIntervals = new Map<string, NodeJS.Timeout>();
   private leakChats = new Set<string>();
   private mentChats = new Set<string>();
+  private leakLoopGeneration = 0;
+  private mentLoopGeneration = 0;
 
   // Custom Hater spamming loop state
   private isHaxRunning = false;
@@ -1639,16 +1643,23 @@ export class WhatsAppBotInstance {
   }
 
   private stopHxLoop(chatJid?: string): boolean {
-    if (!this.hxActive || (chatJid && this.hxChatJid !== chatJid)) return false;
+    if (chatJid) {
+      if (!this.hxActive || this.hxChatJid !== chatJid) return false;
+    } else if (!this.hxActive && this.hxTimer === null) {
+      return false;
+    }
+    const wasActive = this.hxActive;
+    const prevChatJid = this.hxChatJid;
     this.hxActive = false;
-    if (this.hxChatJid) this.hxCooldownUntil.set(this.hxChatJid, Date.now() + 60_000);
+    if (prevChatJid) this.hxCooldownUntil.set(prevChatJid, Date.now() + 60_000);
     this.hxChatJid = null;
     this.hxGeneration++;
+    const hadTimer = this.hxTimer !== null;
     if (this.hxTimer) {
       clearTimeout(this.hxTimer);
       this.hxTimer = null;
     }
-    return true;
+    return wasActive || hadTimer;
   }
 
   private async handleCommand(
@@ -2080,18 +2091,38 @@ export class WhatsAppBotInstance {
         let sentCount = 0;
         const maxSends = 5;
         const delaySec = Math.min(3600, Math.max(10, Number(config.delays?.hx) || 30));
+        const isCurrentHxRun = () =>
+          this.hxActive
+          && this.hxGeneration === runId
+          && this.hxChatJid === chatJid
+          && this.isConnected
+          && !this.isLifecycleBlocked();
+
         const sendNext = async (): Promise<void> => {
-          if (!this.hxActive || this.hxGeneration !== runId || this.hxChatJid !== chatJid || !this.isConnected || this.isLifecycleBlocked()) {
-            this.stopHxLoop();
+          if (!isCurrentHxRun()) {
+            if (this.hxGeneration === runId) {
+              this.stopHxLoop();
+            }
             return;
           }
           try {
             sentCount++;
             await this.sendSafe(chatJid, { text: `${payload}\n\n_乂 ❥ ${sentCount} 父 ✧_`, mentions: mentions.length ? mentions : undefined }, { quoted: msg });
+            if (!isCurrentHxRun()) {
+              return;
+            }
             await this.addLog('success', `[HX] Custom message sent (${sentCount}/${maxSends}).`);
           } catch (err: any) {
+            if (this.hxGeneration !== runId) {
+              return;
+            }
             await this.addLog('error', `[HX] Send failed: ${err?.message || 'unknown error'}`);
-            this.stopHxLoop();
+            if (this.hxGeneration === runId) {
+              this.stopHxLoop();
+            }
+            return;
+          }
+          if (!isCurrentHxRun()) {
             return;
           }
           if (sentCount >= maxSends) {
@@ -2155,12 +2186,31 @@ export class WhatsAppBotInstance {
       }
 
       case 'stopall': {
-        this.isHaxRunning = false;
-        this.haxChatJid = null;
-        this.cancelActiveLpc();
-        if (this.haxTimer) { clearTimeout(this.haxTimer); this.haxTimer = null; }
-        await this.persistActiveLoopsState();
-        await reply('🛡️ All active background operations successfully stopped.');
+        const stopped = this.stopAllLoops();
+        const persisted = await this.persistActiveLoopsState();
+        const summaryParts: string[] = [];
+        if (stopped.hax) summaryParts.push('Hax');
+        if (stopped.lpc) summaryParts.push('LPC');
+        if (stopped.hx) summaryParts.push('HX');
+        if (stopped.leak > 0) summaryParts.push(`Leak (${stopped.leak})`);
+        if (stopped.ment > 0) summaryParts.push(`Ment (${stopped.ment})`);
+        if (stopped.temp > 0) summaryParts.push(`Temp (${stopped.temp})`);
+
+        if (summaryParts.length === 0) {
+          await reply(
+            persisted
+              ? 'ℹ️ No active loops were running in this session.'
+              : 'ℹ️ No active loops were running in this session, but saved loop state could not be updated.'
+          );
+          break;
+        }
+
+        const baseMessage = `🛡️ Stopped active loops for this session: ${summaryParts.join(', ')}.`;
+        await reply(
+          persisted
+            ? baseMessage
+            : `${baseMessage}\n⚠️ Saved loop state could not be persisted; please retry ${prefix}stopall.`
+        );
         break;
       }
 
@@ -2394,33 +2444,26 @@ export class WhatsAppBotInstance {
           if (this.leakChats.has(chatJid)) {
             return reply('⚠️ Leak cascade already running in this chat.');
           }
+          if (this.isLifecycleBlocked() || !this.isConnected) {
+            return reply('⚠️ Session is not active right now. Please retry once connected.');
+          }
+          const startConnGen = this.connectGeneration;
+          const startLeakGen = this.leakLoopGeneration;
           this.leakChats.add(chatJid);
           await this.persistActiveLoopsState();
+          if (
+            !this.isConnected
+            || this.isLifecycleBlocked()
+            || this.connectGeneration !== startConnGen
+            || this.leakLoopGeneration !== startLeakGen
+            || !this.leakChats.has(chatJid)
+          ) {
+            break;
+          }
 
-          const intervalMs = (config.delays?.leak || 30) * 1000;
-          const timer = setInterval(async () => {
-            if (!this.isConnected || !this.leakChats.has(chatJid)) {
-              const activeTimer = this.leakIntervals.get(chatJid);
-              if (activeTimer) clearInterval(activeTimer);
-              this.leakIntervals.delete(chatJid);
-              return;
-            }
-            try {
-              const latest = await this.getSessionConfig();
-              const imgs = latest?.leakImages || [];
-              if (imgs.length === 0) return;
-              const pick = imgs[Math.floor(Math.random() * imgs.length)];
-              await this.sendSafe(chatJid, {
-                image: { url: pick.url },
-                caption: `${pick.text}\n\n${getRandomWatermark()}`
-              });
-            } catch (e: any) {
-              await this.addLog('error', `Leak loop failed: ${e.message}`);
-            }
-          }, intervalMs);
-          this.leakIntervals.set(chatJid, timer);
-
-          await reply(`✅ *LEAKED IMAGES STARTED* - Dispatching images every ${config.delays?.leak || 30}s.`);
+          const delaySec = config.delays?.leak || 30;
+          this.startLeakLoop(chatJid, delaySec);
+          await reply(`✅ *LEAKED IMAGES STARTED* - Dispatching images every ${delaySec}s.`);
         } else if (sub === 'stop') {
           this.leakChats.delete(chatJid);
           const activeTimer = this.leakIntervals.get(chatJid);
@@ -2445,40 +2488,26 @@ export class WhatsAppBotInstance {
           if (!config.mentUsers || config.mentUsers.length === 0) {
             return reply('❌ Target reference mentions list is empty. Set it via the Web GUI first.');
           }
+          if (this.isLifecycleBlocked() || !this.isConnected) {
+            return reply('⚠️ Session is not active right now. Please retry once connected.');
+          }
+          const startConnGen = this.connectGeneration;
+          const startMentGen = this.mentLoopGeneration;
           this.mentChats.add(chatJid);
           await this.persistActiveLoopsState();
+          if (
+            !this.isConnected
+            || this.isLifecycleBlocked()
+            || this.connectGeneration !== startConnGen
+            || this.mentLoopGeneration !== startMentGen
+            || !this.mentChats.has(chatJid)
+          ) {
+            break;
+          }
 
-          const intervalMs = (config.delays?.ment || 10) * 1000;
-          const timer = setInterval(async () => {
-            if (!this.isConnected || !this.mentChats.has(chatJid)) {
-              const activeTimer = this.mentIntervals.get(chatJid);
-              if (activeTimer) clearInterval(activeTimer);
-              this.mentIntervals.delete(chatJid);
-              return;
-            }
-            try {
-              const latest = await this.getSessionConfig();
-              const users = latest?.mentUsers || [];
-              if (users.length === 0) return;
-              const pickUser = users[Math.floor(Math.random() * users.length)];
-              const targetJid = pickUser.includes('@') ? pickUser : `${pickUser}@s.whatsapp.net`;
-
-              const mentLines = readSessionTemplateLines(latest || config, 'ment.txt');
-              const randomText = mentLines.length > 0
-                ? mentLines[Math.floor(Math.random() * mentLines.length)]
-                : this.getRandomText(latest || config);
-
-              await this.sendSafe(chatJid, {
-                text: `${randomText}\n\n${getRandomWatermark()}`,
-                mentions: [targetJid]
-              });
-            } catch (e: any) {
-              await this.addLog('error', `Ment loop failed: ${e.message}`);
-            }
-          }, intervalMs);
-          this.mentIntervals.set(chatJid, timer);
-
-          await reply(`✅ *MENT LOOP SECURED* - Triggering target mention every ${config.delays?.ment || 10}s.`);
+          const delaySec = config.delays?.ment || 10;
+          this.startMentLoop(chatJid, delaySec, config);
+          await reply(`✅ *MENT LOOP SECURED* - Triggering target mention every ${delaySec}s.`);
         } else if (sub === 'stop') {
           this.mentChats.delete(chatJid);
           const activeTimer = this.mentIntervals.get(chatJid);
@@ -2826,17 +2855,210 @@ export class WhatsAppBotInstance {
     return result;
   }
 
-  public stopTempLoops(): void {
+  private isLeakTickActive(
+    chatJid: string,
+    interval: NodeJS.Timeout,
+    expectedConnGen: number,
+    expectedLeakGen: number
+  ): boolean {
+    return (
+      this.isConnected
+      && !this.isLifecycleBlocked()
+      && this.connectGeneration === expectedConnGen
+      && this.leakLoopGeneration === expectedLeakGen
+      && this.leakChats.has(chatJid)
+      && this.leakIntervals.get(chatJid) === interval
+    );
+  }
+
+  private startLeakLoop(chatJid: string, delaySec: number): NodeJS.Timeout {
+    const existing = this.leakIntervals.get(chatJid);
+    if (existing) {
+      clearInterval(existing);
+      this.leakIntervals.delete(chatJid);
+    }
+
+    const expectedConnGen = this.connectGeneration;
+    const expectedLeakGen = this.leakLoopGeneration;
+    const timer = setInterval(async () => {
+      if (!this.isLeakTickActive(chatJid, timer, expectedConnGen, expectedLeakGen)) {
+        clearInterval(timer);
+        if (this.leakIntervals.get(chatJid) === timer) {
+          this.leakIntervals.delete(chatJid);
+        }
+        return;
+      }
+      try {
+        const latest = await this.getSessionConfig();
+        if (!this.isLeakTickActive(chatJid, timer, expectedConnGen, expectedLeakGen)) {
+          clearInterval(timer);
+          if (this.leakIntervals.get(chatJid) === timer) {
+            this.leakIntervals.delete(chatJid);
+          }
+          return;
+        }
+        const imgs = latest?.leakImages || [];
+        if (imgs.length === 0) return;
+        const pick = imgs[Math.floor(Math.random() * imgs.length)];
+        if (!this.isLeakTickActive(chatJid, timer, expectedConnGen, expectedLeakGen)) {
+          return;
+        }
+        await this.sendSafe(chatJid, {
+          image: { url: pick.url },
+          caption: `${pick.text}\n\n${getRandomWatermark()}`
+        });
+      } catch (e: any) {
+        if (this.isLeakTickActive(chatJid, timer, expectedConnGen, expectedLeakGen)) {
+          await this.addLog('error', `Leak loop failed: ${e.message}`);
+        }
+      }
+    }, Math.max(1, delaySec) * 1000);
+
+    this.leakIntervals.set(chatJid, timer);
+    return timer;
+  }
+
+  private isMentTickActive(
+    chatJid: string,
+    interval: NodeJS.Timeout,
+    expectedConnGen: number,
+    expectedMentGen: number
+  ): boolean {
+    return (
+      this.isConnected
+      && !this.isLifecycleBlocked()
+      && this.connectGeneration === expectedConnGen
+      && this.mentLoopGeneration === expectedMentGen
+      && this.mentChats.has(chatJid)
+      && this.mentIntervals.get(chatJid) === interval
+    );
+  }
+
+  private startMentLoop(chatJid: string, delaySec: number, fallbackConfig: BotSession): NodeJS.Timeout {
+    const existing = this.mentIntervals.get(chatJid);
+    if (existing) {
+      clearInterval(existing);
+      this.mentIntervals.delete(chatJid);
+    }
+
+    const expectedConnGen = this.connectGeneration;
+    const expectedMentGen = this.mentLoopGeneration;
+    const timer = setInterval(async () => {
+      if (!this.isMentTickActive(chatJid, timer, expectedConnGen, expectedMentGen)) {
+        clearInterval(timer);
+        if (this.mentIntervals.get(chatJid) === timer) {
+          this.mentIntervals.delete(chatJid);
+        }
+        return;
+      }
+      try {
+        const latest = await this.getSessionConfig();
+        if (!this.isMentTickActive(chatJid, timer, expectedConnGen, expectedMentGen)) {
+          clearInterval(timer);
+          if (this.mentIntervals.get(chatJid) === timer) {
+            this.mentIntervals.delete(chatJid);
+          }
+          return;
+        }
+        const users = latest?.mentUsers || [];
+        if (users.length === 0) return;
+        const pickUser = users[Math.floor(Math.random() * users.length)];
+        const targetJid = pickUser.includes('@') ? pickUser : `${pickUser}@s.whatsapp.net`;
+
+        const mentLines = readSessionTemplateLines(latest || fallbackConfig, 'ment.txt');
+        const randomText = mentLines.length > 0
+          ? mentLines[Math.floor(Math.random() * mentLines.length)]
+          : this.getRandomText(latest || fallbackConfig);
+
+        if (!this.isMentTickActive(chatJid, timer, expectedConnGen, expectedMentGen)) {
+          return;
+        }
+        await this.sendSafe(chatJid, {
+          text: `${randomText}\n\n${getRandomWatermark()}`,
+          mentions: [targetJid]
+        });
+      } catch (e: any) {
+        if (this.isMentTickActive(chatJid, timer, expectedConnGen, expectedMentGen)) {
+          await this.addLog('error', `Ment loop failed: ${e.message}`);
+        }
+      }
+    }, Math.max(1, delaySec) * 1000);
+
+    this.mentIntervals.set(chatJid, timer);
+    return timer;
+  }
+
+  public stopLeakLoops(): number {
+    this.leakLoopGeneration++;
+    const count = new Set([
+      ...this.leakIntervals.keys(),
+      ...this.leakChats.values()
+    ]).size;
+    for (const timer of this.leakIntervals.values()) {
+      clearInterval(timer);
+    }
+    this.leakIntervals.clear();
+    this.leakChats.clear();
+    return count;
+  }
+
+  public stopMentLoops(): number {
+    this.mentLoopGeneration++;
+    const count = new Set([
+      ...this.mentIntervals.keys(),
+      ...this.mentChats.values()
+    ]).size;
+    for (const timer of this.mentIntervals.values()) {
+      clearInterval(timer);
+    }
+    this.mentIntervals.clear();
+    this.mentChats.clear();
+    return count;
+  }
+
+  public stopTempLoops(): number {
     this.tempLoopGeneration++;
+    const count = this.tempIntervals.size;
     for (const interval of this.tempIntervals.values()) {
       clearInterval(interval);
     }
     this.tempIntervals.clear();
+    return count;
+  }
+
+  /**
+   * Stops every supported active background loop belonging solely to this session.
+   * Safe to invoke repeatedly or when no loops are running.
+   */
+  public stopAllLoops(): {
+    hax: boolean;
+    lpc: boolean;
+    hx: boolean;
+    leak: number;
+    ment: number;
+    temp: number;
+    total: number;
+  } {
+    const hax = this.isHaxRunning || this.haxChatJid !== null || this.haxTimer !== null;
+    this.isHaxRunning = false;
+    this.haxChatJid = null;
+    if (this.haxTimer) {
+      clearTimeout(this.haxTimer);
+      this.haxTimer = null;
+    }
+
+    const lpc = this.cancelActiveLpc();
+    const hx = this.stopHxLoop();
+    const leak = this.stopLeakLoops();
+    const ment = this.stopMentLoops();
+    const temp = this.stopTempLoops();
+    const total = (hax ? 1 : 0) + (lpc ? 1 : 0) + (hx ? 1 : 0) + leak + ment + temp;
+
+    return { hax, lpc, hx, leak, ment, temp, total };
   }
 
   public shutdown(emitDisconnectedStatus = true, skipPersistence = false) {
     this.connectGeneration++;
-    this.tempLoopGeneration++;
     this.isConnected = false;
     this.isConnecting = false;
     this.qrCode = null;
@@ -2846,7 +3068,6 @@ export class WhatsAppBotInstance {
     this.pairingInFlight = null;
     this.oncePairingCallback = null;
     this.pendingMessages = [];
-    this.cancelActiveLpc();
 
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -2862,28 +3083,7 @@ export class WhatsAppBotInstance {
       this.flushStats().catch(() => {});
     }
 
-    for (const timer of this.leakIntervals.values()) {
-      clearInterval(timer);
-    }
-    this.leakIntervals.clear();
-
-    for (const timer of this.mentIntervals.values()) {
-      clearInterval(timer);
-    }
-    this.mentIntervals.clear();
-
-    this.stopHxLoop();
-    if (this.haxTimer) {
-      clearTimeout(this.haxTimer);
-      this.haxTimer = null;
-    }
-    for (const interval of this.tempIntervals.values()) {
-      clearInterval(interval);
-    }
-    this.tempIntervals.clear();
-
-    this.leakChats.clear();
-    this.mentChats.clear();
+    this.stopAllLoops();
 
     if (this.sock) {
       try {
@@ -2903,8 +3103,8 @@ export class WhatsAppBotInstance {
     }
   }
 
-  private async persistActiveLoopsState() {
-    if (this.isLifecycleBlocked()) return;
+  private async persistActiveLoopsState(): Promise<boolean> {
+    if (this.isLifecycleBlocked()) return false;
     const targetGeneration = this.connectGeneration;
     try {
       const activeLoops = {
@@ -2918,19 +3118,23 @@ export class WhatsAppBotInstance {
         }))
       };
       const sessionRef = doc(db, 'sessions', this.sessionId);
-      await updateDoc(
+      const res = await updateDoc(
         sessionRef,
         { activeLoops },
         this.lifecycleEpoch,
         () => this.canCommitForGeneration(targetGeneration)
-      ).catch(() => {});
+      );
+      return Boolean(res?.ok && !res.skipped && !res.stale);
     } catch (err: any) {
       console.error(`[StateRecovery] Failed to save active loops state: ${err.message}`);
+      return false;
     }
   }
 
   private async recoverActiveLoops() {
     const recoveryConnGen = this.connectGeneration;
+    const recoveryLeakGen = this.leakLoopGeneration;
+    const recoveryMentGen = this.mentLoopGeneration;
     const recoveryTempGen = this.tempLoopGeneration;
     if (this.isLifecycleBlocked() || !this.isConnected) return;
     try {
@@ -2965,78 +3169,59 @@ export class WhatsAppBotInstance {
       }
 
       // 3. Recover Leak loop
-      if (state.leakChats && state.leakChats.length > 0) {
-        for (const chatJid of state.leakChats) {
+      if (Array.isArray(state.leakChats) && state.leakChats.length > 0) {
+        for (const rawChatJid of state.leakChats) {
+          if (
+            this.isLifecycleBlocked()
+            || !this.isConnected
+            || this.connectGeneration !== recoveryConnGen
+            || this.leakLoopGeneration !== recoveryLeakGen
+          ) {
+            break;
+          }
+          const chatJid = typeof rawChatJid === 'string' ? rawChatJid.trim() : '';
+          if (!chatJid) continue;
           if (!this.leakChats.has(chatJid)) {
-            this.leakChats.add(chatJid);
             await this.addLog('info', `Resuming Leak cascade loop in chat ${chatJid}...`);
-
-            const prevTimer = this.leakIntervals.get(chatJid);
-            if (prevTimer) clearInterval(prevTimer);
-            const intervalMs = (config.delays?.leak || 30) * 1000;
-            const timer = setInterval(async () => {
-              if (!this.isConnected || !this.leakChats.has(chatJid)) {
-                const activeTimer = this.leakIntervals.get(chatJid);
-                if (activeTimer) clearInterval(activeTimer);
-                this.leakIntervals.delete(chatJid);
-                return;
-              }
-              try {
-                const latest = await this.getSessionConfig();
-                const imgs = latest?.leakImages || [];
-                if (imgs.length === 0) return;
-                const pick = imgs[Math.floor(Math.random() * imgs.length)];
-                await this.sendSafe(chatJid, {
-                  image: { url: pick.url },
-                  caption: `${pick.text}\n\n${getRandomWatermark()}`
-                });
-              } catch (e: any) {
-                await this.addLog('error', `Leak loop failed: ${e.message}`);
-              }
-            }, intervalMs);
-            this.leakIntervals.set(chatJid, timer);
+            if (
+              this.isLifecycleBlocked()
+              || !this.isConnected
+              || this.connectGeneration !== recoveryConnGen
+              || this.leakLoopGeneration !== recoveryLeakGen
+            ) {
+              break;
+            }
+            this.leakChats.add(chatJid);
+            this.startLeakLoop(chatJid, config.delays?.leak || 30);
           }
         }
       }
 
       // 4. Recover Ment loop
-      if (state.mentChats && state.mentChats.length > 0) {
-        for (const chatJid of state.mentChats) {
+      if (Array.isArray(state.mentChats) && state.mentChats.length > 0) {
+        for (const rawChatJid of state.mentChats) {
+          if (
+            this.isLifecycleBlocked()
+            || !this.isConnected
+            || this.connectGeneration !== recoveryConnGen
+            || this.mentLoopGeneration !== recoveryMentGen
+          ) {
+            break;
+          }
+          const chatJid = typeof rawChatJid === 'string' ? rawChatJid.trim() : '';
+          if (!chatJid) continue;
           if (!this.mentChats.has(chatJid)) {
-            this.mentChats.add(chatJid);
             await this.addLog('info', `Resuming Ment ping loop in chat ${chatJid}...`);
-
-            const prevTimer = this.mentIntervals.get(chatJid);
-            if (prevTimer) clearInterval(prevTimer);
-            const intervalMs = (config.delays?.ment || 10) * 1000;
-            const timer = setInterval(async () => {
-              if (!this.isConnected || !this.mentChats.has(chatJid)) {
-                const activeTimer = this.mentIntervals.get(chatJid);
-                if (activeTimer) clearInterval(activeTimer);
-                this.mentIntervals.delete(chatJid);
-                return;
-              }
-              try {
-                const latest = await this.getSessionConfig();
-                const users = latest?.mentUsers || [];
-                if (users.length === 0) return;
-                const pickUser = users[Math.floor(Math.random() * users.length)];
-                const targetJid = pickUser.includes('@') ? pickUser : `${pickUser}@s.whatsapp.net`;
-
-                const mentLines = readSessionTemplateLines(latest || config, 'ment.txt');
-                const randomText = mentLines.length > 0
-                  ? mentLines[Math.floor(Math.random() * mentLines.length)]
-                  : this.getRandomText(latest || config);
-
-                await this.sendSafe(chatJid, {
-                  text: `${randomText}\n\n${getRandomWatermark()}`,
-                  mentions: [targetJid]
-                });
-              } catch (e: any) {
-                await this.addLog('error', `Ment loop failed: ${e.message}`);
-              }
-            }, intervalMs);
-            this.mentIntervals.set(chatJid, timer);
+            if (
+              this.isLifecycleBlocked()
+              || !this.isConnected
+              || this.connectGeneration !== recoveryConnGen
+              || this.mentLoopGeneration !== recoveryMentGen
+            ) {
+              break;
+            }
+            this.mentChats.add(chatJid);
+            this.startMentLoop(chatJid, config.delays?.ment || 10, config);
           }
         }
       }
