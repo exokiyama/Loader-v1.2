@@ -66,6 +66,13 @@ test('Phase 7 DB cleanup rechecks the expected expiry and removes session-owned 
     await db.saveBaileysCreds('retention-session', { marker: 'credentials' });
     await db.saveBaileysKey('retention-session', 'key-1', { marker: 'signal-key' });
     await db.addLog('retention-session', entry('retention-log', 'error'));
+    for (let i = 0; i < 110; i++) {
+      await db.addLog('retention-session', entry('routine-' + i, 'info', i));
+    }
+    const retained = await db.getLogs('retention-session', 100);
+    assert.equal(retained.length, 100);
+    assert.ok(retained.some(log => log.id === 'retention-log'),
+      'older critical records must survive routine info-log volume');
 
     assert.equal(await db.deleteSession('retention-session', cleanupAfter + 1), false,
       'a stale cleanup snapshot must not delete a session with a changed expiry');

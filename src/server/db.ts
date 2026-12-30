@@ -1898,7 +1898,7 @@ export async function getLogs(sessionId: string, limitAmount = 50): Promise<LogE
   } else {
     assertLocalDbReadable('getLogs');
     const list = localDb.bot_logs[sessionId] || [];
-    return [...list.slice(-limitAmount)].reverse();
+    return retainOperationalLogs(list, limitAmount).reverse();
   }
 }
 
