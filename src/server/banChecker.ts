@@ -80,6 +80,9 @@ export function formatBanCheckReport(result: BanCheckResult): string {
     `◈ Number  •  ${result.number}`,
     `◈ WhatsApp Status  •  ${result.status}`,
     `◈ Ban Status  •  ${result.isBanned ? 'BANNED' : 'NOT BANNED'}`,
+    result.isBanned
+      ? '『 𝓑𝓐𝓝𝓝𝓔𝓓 𝓑𝓨 𝓓𝓐𝓓𝓓𝓨 𝓗𝓐𝓜𝓩𝓐 父 ꒱)'
+      : '『 𝒯𝐻𝐼𝒮 𝒰𝒮𝐸𝑅 𝒲𝐼𝐿𝐿 𝐵𝐸 𝐵𝒜𝒩𝒩𝐸𝒟 𝒮𝒪𝒪𝒩 𝒟𝒜𝒟𝒟𝒴 𝐻𝒜𝑀𝒵𝒜 父 ꒱',
     `◈ Reason  •  ${result.reason || 'N/A'}`,
     `◈ Violation Code  •  ${result.violation_code || 'N/A'}`,
     `◈ Violation Type  •  ${result.violation_type || 'N/A'}`,
