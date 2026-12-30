@@ -155,10 +155,15 @@ export function formatMenuMessage(params: MenuMessageParams): { caption: string;
     `  ◦ \`${p}ping\` — Live status & latency`,
     `  ◦ \`${p}stats\` — Session metrics`,
     `  ◦ \`${p}pre <char>\` — Change prefix`,
+    `  ◦ \`${p}online on|off\` — Always-online presence`,
+    `  ◦ \`${p}read on|off\` — Read receipts permission`,
+    `  ◦ \`${p}autoread on|off\` — Auto-mark incoming messages as read`,
     `  ◦ \`${p}stopall\` — Stop active loops`,
     '',
     '▸ *OWNERS & FILTERS*',
-    `  ◦ \`${p}owners\` • \`${p}removeowner\``,
+    `  ◦ \`${p}owners\``,
+    `  ◦ \`${p}addowner\``,
+    `  ◦ \`${p}removeowner\``,
     `  ◦ \`${p}blocked\` • \`${p}block\` • \`${p}unblock\``,
     `  ◦ \`${p}mute\` • \`${p}unmute\``,
     '',
@@ -202,13 +207,16 @@ export function formatHelpMessage(params: HelpMessageParams): { caption: string;
       `  ◦ \`${p}pre <char>\` — Change command prefix (1–2 chars)`,
       `  ◦ \`${p}set del <type> <sec>\` — Delay [ment|hax|lpc|leak|htr|temp|hx] (2–3600s)`,
       `  ◦ \`${p}stopall\` — Stop every active loop in this session`,
+      `  ◦ \`${p}online on|off\` — Always-online presence`,
+      `  ◦ \`${p}read on|off\` — Read receipts permission`,
+      `  ◦ \`${p}autoread on|off\` — Auto-mark incoming messages as read`,
       `  ◦ \`${p}addbot <phone>\` — Provision a new bot node`
     ],
     owners: [
       '▸ *OWNERSHIP & ACCESS*',
       `  ◦ \`${p}owners\` — List registered bot owners`,
-      `  ◦ \`${p}addowner <phone>\` — Register an owner number`,
-      `  ◦ \`${p}removeowner <phone>\` — Remove an owner number`
+      `  ◦ \`${p}addowner\` — Register mentioned/replied user or supplied number`,
+      `  ◦ \`${p}removeowner\` — Remove owner by number`
     ],
     monitors: [
       '▸ *MONITORS & AUTO-REPLY*',
