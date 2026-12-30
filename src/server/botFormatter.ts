@@ -170,9 +170,9 @@ export function formatMenuMessage(params: MenuMessageParams): { caption: string;
     '▸ *GROUPS, MEDIA & TEMPLATES*',
     `  ◦ \`${p}leak [start|stop]\` — Image loop`,
     `  ◦ \`${p}ment [start|stop]\` — Mention loop`,
-    `  ◦ \`${p}hx <text|stop>\` — Custom message loop`,
+    `  ◦ \`${p}hx <text|stop>\` — Bounded custom message`,
     `  ◦ \`${p}temp [add|start|stop|clear]\` — Temp templates`,
-    `  ◦ \`${p}lpc @user|number\` — Mention target with LPC text`,
+    `  ◦ \`${p}lpc @user\` — Verified one-time mention`,
     `  ◦ \`${p}wipe\` — Clear this session's temp data`,
     '',
     DIVIDER,
@@ -228,7 +228,7 @@ export function formatHelpMessage(params: HelpMessageParams): { caption: string;
     ],
     hx: [
       '▸ *HX CUSTOM MESSAGE*',
-      `  ◦ \`${p}hx <text>\` — Send custom message loop`,
+      `  ◦ \`${p}hx <text>\` — Send custom message (max 5 sends, configurable interval)`,
       `  ◦ \`${p}hx stop\` — Stop active HX loop`,
       `  ◦ \`${p}set del hx <seconds>\` — Configure HX interval (2–3600s)`
     ],
@@ -243,9 +243,9 @@ export function formatHelpMessage(params: HelpMessageParams): { caption: string;
       `  ◦ \`${p}addhater <name>\` / \`${p}rmhater <name>\` / \`${p}haters\``
     ],
     lpc: [
-      '▸ *LPC MENTIONS & TEXT*',
-      `  ◦ \`${p}lpc @user|number\` — Mention target and send LPC text`,
-      `  ◦ \`${p}lpc stop\` — Stop active LPC operation`,
+      '▸ *LPC (VERIFIED ONE-TIME MENTION)*',
+      `  ◦ \`${p}lpc @user\` — Single rate-limited mention (max ${params.maxLpcTargets ?? 5} targets)`,
+      `  ◦ \`${p}stoplpc\` / \`${p}stopall\` — Cancel pending LPC lookup`,
       `  ◦ \`${p}add lptxt <text>\` — Append line to this session's lpc.txt`,
       `  ◦ \`${p}rm lptxt <text>\` — Remove exact line from lpc.txt`
     ],
