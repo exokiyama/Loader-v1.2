@@ -33,6 +33,9 @@ jobs:
       - name: Verify dependency manifests were not modified
         run: git diff --exit-code -- package.json bun.lock
 
+      - name: Phase 2 regression tests
+        run: bun run test:phase2
+
       - name: TypeScript check
         run: bun run lint
 

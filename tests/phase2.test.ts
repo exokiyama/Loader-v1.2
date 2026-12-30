@@ -505,10 +505,21 @@ test('verifyWebSocketUpgrade and verifySessionOwnership handle real DatabaseRead
   const out = runSubprocessTsx(
     `
     import assert from 'node:assert/strict';
-    import { DatabaseReadError, initDb } from './src/server/db.ts';
+    import {
+      DatabaseReadError, initDb, getBaileysCreds, getBaileysKey
+    } from './src/server/db.ts';
     import { verifyWebSocketUpgrade, verifySessionOwnership, SESSION_COOKIE_NAME } from './src/server/auth.ts';
 
     await initDb().catch(() => {});
+
+    await assert.rejects(
+      () => getBaileysCreds('s1'),
+      (err) => err instanceof DatabaseReadError
+    );
+    await assert.rejects(
+      () => getBaileysKey('s1', 'key1'),
+      (err) => err instanceof DatabaseReadError
+    );
 
     let threwDbErr = false;
     try {
