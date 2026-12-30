@@ -507,7 +507,6 @@ export class WhatsAppBotInstance {
   private lpcCallTimestamps: number[] = [];
   private lpcAbortController: AbortController | null = null;
   private lpcActiveChatJid: string | null = null;
-  private lpcFooterCounts = new Map<string, number>();
 
   // HX custom-message loop: bounded to five sends; delay is configurable per session.
   private hxTimer: NodeJS.Timeout | null = null;
@@ -1284,7 +1283,7 @@ export class WhatsAppBotInstance {
     if (msg.key?.fromMe && !processFromMe) return;
 
     // Mark incoming messages as read only when the owner enabled auto-read.
-    if (!msg.key?.fromMe && config.readReceipts !== false && config.autoRead && msg.key?.id && this.sock) {
+    if (!msg.key?.fromMe && config.autoRead && msg.key?.id && this.sock) {
       await this.sock.readMessages([msg.key]).catch(() => {});
     }
 
@@ -1656,16 +1655,30 @@ export class WhatsAppBotInstance {
       const truncatedCount = Math.max(0, verifiedTargets.length - cappedTargets.length);
       const mentionJids = cappedTargets.map(t => t.jid);
       const mentionsStr = mentionJids.map(j => `@${extractUserPart(j)}`).join(' ');
+      const sessionConfig = await this.getSessionConfig();
+      const lpcTexts = readSessionTemplateLines(sessionConfig, 'lpc.txt');
+      const selectedText = lpcTexts.length > 0
+        ? lpcTexts[Math.floor(Math.random() * lpcTexts.length)]
+        : '';
+
+      if (!selectedText) {
+        return {
+          sent: false,
+          mentionedJids: [],
+          skippedInvalid: invalidTokens,
+          skippedUnverified,
+          truncatedCount,
+          error: 'No LPC text is configured. Add text to lpc.txt first.'
+        };
+      }
 
       if (controller.signal.aborted || this.connectGeneration !== generation || this.sock !== socket || !this.isConnected) {
         return { sent: false, mentionedJids: [], skippedInvalid: invalidTokens, skippedUnverified, truncatedCount, cancelled: true };
       }
 
-      // Use the captured socket so a reconnect cannot redirect this request to a new session.
-      const footerCount = (this.lpcFooterCounts.get(chatJid) || 0) + 1;
-      this.lpcFooterCounts.set(chatJid, footerCount);
+      // Mention targets first, followed by the selected LPC template text.
       const sent = await socket.sendMessage(chatJid, {
-        text: `📌 Ping: ${mentionsStr}\n\n_乂 ❥ ${footerCount} 父 ✧_`,
+        text: `${mentionsStr}\n${selectedText}`,
         mentions: mentionJids
       });
       this.recordSentMessageId(sent);
@@ -2220,10 +2233,7 @@ export class WhatsAppBotInstance {
 
         const rawTargetArgs = args.slice(1);
         if (rawTargetArgs.length === 0 && !msg?.message?.extendedTextMessage?.contextInfo?.mentionedJid?.length) {
-          return reply(
-            `❌ Please provide a verified WhatsApp @mention or registered phone number.\n` +
-            `Examples: \`${prefix}lpc @user\` or \`${prefix}lpc 923000000000\` (one-time, max ${MAX_LPC_TARGETS_PER_CALL} targets, 30s cooldown)`
-          );
+          return reply('❌ Mention one or more WhatsApp users to send the configured LPC text.');
         }
 
         const result = await this.sendLpcMentionOnce(chatJid, msg, rawTargetArgs, isGroup);
@@ -2276,21 +2286,14 @@ export class WhatsAppBotInstance {
         break;
       }
 
-      case 'read': {
-        const value = args[1]?.toLowerCase();
-        if (!['on', 'off'].includes(value || '')) return reply(`❌ Usage: ${prefix}read on|off`);
-        const enabled = value === 'on';
-        await updateDoc(sessionRef, { readReceipts: enabled });
-        await reply(enabled ? '✅ Read receipts preference enabled.' : '✅ Read receipts preference disabled.');
-        break;
-      }
-
+      case 'read':
       case 'autoread': {
         const value = args[1]?.toLowerCase();
-        if (!['on', 'off'].includes(value || '')) return reply(`❌ Usage: ${prefix}autoread on|off`);
+        if (!['on', 'off'].includes(value || '')) return reply(`❌ Usage: ${prefix}${command} on|off`);
         const enabled = value === 'on';
-        await updateDoc(sessionRef, { autoRead: enabled });
-        await reply(enabled ? '✅ Auto-read enabled for incoming messages.' : '✅ Auto-read disabled.');
+        const saved = await updateDoc(sessionRef, { autoRead: enabled });
+        if (saved?.ok === false) return reply('❌ Could not save the auto-read setting. Please try again.');
+        await reply(enabled ? '✅ Incoming messages will be marked as read automatically.' : '✅ Automatic message reading disabled.');
         break;
       }
 
