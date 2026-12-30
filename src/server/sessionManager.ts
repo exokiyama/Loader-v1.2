@@ -67,6 +67,9 @@ const getDoc = async (docRef: any) => {
 
 const updateDoc = async (docRef: any, fields: any, expectedLifecycleEpoch?: number) => {
   if (docRef.col === 'sessions') {
+    if (SessionManager.isDeleting(docRef.id) || isSessionDeleting(docRef.id)) {
+      return;
+    }
     const resolvedFields: any = {};
     for (const key in fields) {
       if (key.includes('.')) {
@@ -83,7 +86,10 @@ const updateDoc = async (docRef: any, fields: any, expectedLifecycleEpoch?: numb
         resolvedFields[key] = fields[key];
       }
     }
-    const res = await updateSessionFields(docRef.id, resolvedFields, { expectedLifecycleEpoch });
+    const res = await updateSessionFields(docRef.id, resolvedFields, {
+      expectedLifecycleEpoch,
+      shouldCommit: () => !SessionManager.isDeleting(docRef.id) && !isSessionDeleting(docRef.id)
+    });
     if (res.ok) {
       SessionManager.invalidateSessionCache(docRef.id);
     }
@@ -436,12 +442,20 @@ export class WhatsAppBotInstance {
     return normalized;
   }
 
+  private isLifecycleBlocked(): boolean {
+    return SessionManager.isDeleting(this.sessionId) || isSessionDeleting(this.sessionId);
+  }
+
+  private canCommitForGeneration(targetGeneration: number): boolean {
+    return targetGeneration === this.connectGeneration && !this.isLifecycleBlocked();
+  }
+
   private async updateConfigFields(
     fields: Partial<BotSession>,
     expectedGeneration?: number
   ): Promise<BotSession | null> {
     const targetGeneration = expectedGeneration ?? this.connectGeneration;
-    const shouldCommit = () => targetGeneration === this.connectGeneration;
+    const shouldCommit = () => this.canCommitForGeneration(targetGeneration);
 
     if (!shouldCommit()) {
       return null;
@@ -494,17 +508,19 @@ export class WhatsAppBotInstance {
   private async flushStats(): Promise<void> {
     if (!this.statsDirty || !this.cachedConfig) return;
     const targetGeneration = this.connectGeneration;
+    const shouldCommit = () => this.canCommitForGeneration(targetGeneration);
+    if (!shouldCommit()) return;
     const statsSnapshot = { ...this.cachedConfig.stats };
     this.statsDirty = false;
     const res = await updateSessionFields(
       this.sessionId,
       { stats: statsSnapshot },
       {
-        shouldCommit: () => targetGeneration === this.connectGeneration,
+        shouldCommit,
         expectedLifecycleEpoch: this.lifecycleEpoch
       }
     ).catch(() => ({ ok: false, skipped: false, stale: false, committed: false, reason: 'db_error' as const }));
-    if (!res.ok && !res.skipped && !res.stale && targetGeneration === this.connectGeneration) {
+    if (!res.ok && !res.skipped && !res.stale && shouldCommit()) {
       this.statsDirty = true;
     }
   }
@@ -685,7 +701,7 @@ export class WhatsAppBotInstance {
     expectedGeneration?: number
   ): Promise<string> {
     const targetGeneration = expectedGeneration ?? this.connectGeneration;
-    const shouldCommit = () => targetGeneration === this.connectGeneration;
+    const shouldCommit = () => this.canCommitForGeneration(targetGeneration);
     const botNum = botJid ? extractUserPart(botJid) : '';
     if (botJid && botLid) {
       this.identityStore.recordPair(botJid, botLid, this.sock);
@@ -836,6 +852,9 @@ export class WhatsAppBotInstance {
       const version = await getBaileysVersionCached();
 
       if (generation !== this.connectGeneration) {
+        return;
+      }
+      if (this.isLifecycleBlocked()) {
         this.isConnecting = false;
         return;
       }
@@ -898,6 +917,7 @@ export class WhatsAppBotInstance {
         }
 
         if (connection === 'open') {
+          if (generation !== this.connectGeneration || this.isLifecycleBlocked()) return;
           this.qrCode = null;
           this.pairingCode = null;
           this.pendingPairPhone = null;
@@ -914,7 +934,7 @@ export class WhatsAppBotInstance {
           const botJid = normalizeJid(sock.user?.id);
           const botLid = normalizeJid(sock.user?.lid);
           const botNum = await this.registerConnectedOwner(botJid, botLid, generation);
-          if (generation !== this.connectGeneration) return;
+          if (generation !== this.connectGeneration || this.isLifecycleBlocked()) return;
 
           this.emitStatus('Connected');
           await this.addLog('success', `Connection established! Linked account: +${botNum || 'unknown'} (auto-registered as owner).`);
@@ -931,19 +951,24 @@ export class WhatsAppBotInstance {
         }
 
         if (connection === 'connecting') {
+          if (generation !== this.connectGeneration || this.isLifecycleBlocked()) return;
           this.isConnecting = true;
           this.emitStatus('Connecting');
           await this.updateConfigFields({ status: 'Connecting' }, generation).catch(() => {});
+          if (generation !== this.connectGeneration || this.isLifecycleBlocked()) return;
           await this.addLog('info', 'Client handshaking with WhatsApp servers...');
         }
 
         if (connection === 'close') {
+          if (generation !== this.connectGeneration) return;
           this.isConnected = false;
           this.isConnecting = false;
           this.pendingMessages = [];
           this.pairingInFlight = null;
           this.cancelActiveLpc();
-          await this.flushStats().catch(() => {});
+          if (!this.isLifecycleBlocked()) {
+            await this.flushStats().catch(() => {});
+          }
 
           if (generation !== this.connectGeneration) return;
 
@@ -952,6 +977,8 @@ export class WhatsAppBotInstance {
             this.detachSocketListeners();
             this.sock = null;
           }
+
+          if (this.isLifecycleBlocked()) return;
 
           const statusCode = lastDisconnect?.error?.output?.statusCode;
           let reason = `Disconnection (Code: ${statusCode ?? 'unknown'})`;
@@ -966,6 +993,7 @@ export class WhatsAppBotInstance {
             this.emitStatus('Disconnected', reason);
             await this.updateConfigFields({ status: 'Disconnected', errorReason: reason }, generation).catch(() => {});
             await this.addLog('error', 'Session logged out from device. Auto-reconnect halted.');
+            if (generation !== this.connectGeneration || this.isLifecycleBlocked()) return;
             this.shutdown(false);
             return;
           }
@@ -976,7 +1004,7 @@ export class WhatsAppBotInstance {
             this.emitStatus('Connecting');
             await this.updateConfigFields({ status: 'Connecting', errorReason: undefined }, generation).catch(() => {});
             await this.addLog('info', `WhatsApp requested restart (Code 515). Reconnecting in ${Math.round(delayMs / 1000)}s...`);
-            this.scheduleReconnect(delayMs);
+            this.scheduleReconnect(delayMs, generation);
             return;
           }
 
@@ -987,7 +1015,7 @@ export class WhatsAppBotInstance {
             const delayMs = Math.min(Math.pow(2, this.reconnectAttempts) * 30000 + Math.floor(Math.random() * 5000), 180000);
             this.reconnectAttempts++;
             await this.addLog('warn', `Session replaced (Code 440). Reconnecting in ${Math.round(delayMs / 1000)}s...`);
-            this.scheduleReconnect(delayMs);
+            this.scheduleReconnect(delayMs, generation);
             return;
           }
 
@@ -997,7 +1025,7 @@ export class WhatsAppBotInstance {
           const delayMs = Math.min(Math.pow(2, this.reconnectAttempts) * 5000 + Math.floor(Math.random() * 2000), 180000);
           this.reconnectAttempts++;
           await this.addLog('warn', `Session disconnected: ${reason}. Reconnecting in ${Math.round(delayMs / 1000)}s...`);
-          this.scheduleReconnect(delayMs);
+          this.scheduleReconnect(delayMs, generation);
         }
       });
 
@@ -1031,19 +1059,22 @@ export class WhatsAppBotInstance {
         }
       });
     } catch (err: any) {
-      if (generation !== this.connectGeneration) return;
+      if (generation !== this.connectGeneration || this.isLifecycleBlocked()) return;
       this.isConnected = false;
       this.isConnecting = false;
       this.pairingInFlight = null;
       const msg = err?.message || 'Connection failed';
       await this.addLog('error', `Connection workflow crash: ${msg}`);
+      if (generation !== this.connectGeneration || this.isLifecycleBlocked()) return;
       this.emitStatus('Error', msg);
       await this.updateConfigFields({ status: 'Error', errorReason: msg }, generation).catch(() => {});
     }
   }
 
-  private scheduleReconnect(delayMs: number): void {
-    if (this.isLoggedOut || SessionManager.isDeleting(this.sessionId) || isSessionDeleting(this.sessionId)) return;
+  private scheduleReconnect(delayMs: number, expectedGeneration?: number): void {
+    const isStaleGeneration = () =>
+      expectedGeneration !== undefined && expectedGeneration !== this.connectGeneration;
+    if (this.isLoggedOut || isStaleGeneration() || this.isLifecycleBlocked()) return;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
     }
@@ -1053,8 +1084,8 @@ export class WhatsAppBotInstance {
         !this.isLoggedOut &&
         !this.isConnected &&
         !this.isConnecting &&
-        !SessionManager.isDeleting(this.sessionId) &&
-        !isSessionDeleting(this.sessionId)
+        !isStaleGeneration() &&
+        !this.isLifecycleBlocked()
       ) {
         this.connect().catch((err) => {
           console.error(`[Session ${this.sessionId}] Scheduled reconnect failed:`, err?.message || err);
@@ -2826,11 +2857,54 @@ class WhatsAppSessionManager {
     }
   }
 
-  public removeInstance(sessionId: string, skipPersistence = false) {
+  public removeInstance(sessionId: string, skipPersistence = false): boolean {
     const inst = this.activeInstances.get(sessionId);
-    if (inst) {
-      inst.shutdown(true, skipPersistence);
-      this.activeInstances.delete(sessionId);
+    if (!inst) {
+      return false;
+    }
+    this.activeInstances.delete(sessionId);
+    inst.shutdown(true, skipPersistence);
+    return true;
+  }
+
+  /**
+   * Stops a running session using the existing lifecycle marker:
+   * blocks concurrent starts/reconnects/config writes while persisting
+   * the stopped state, removes the runtime once after commit, leaves the
+   * runtime intact if persistence fails, and always clears the marker.
+   */
+  public async stopSession(
+    sessionId: string,
+    persistDisconnected: () => Promise<{
+      ok: boolean;
+      skipped?: boolean;
+      stale?: boolean;
+      reason?: string;
+    }>
+  ): Promise<
+    | { ok: true; stoppedRuntime: boolean }
+    | { ok: false; conflict: true; result?: never }
+    | {
+        ok: false;
+        conflict: false;
+        result: { ok: boolean; skipped?: boolean; stale?: boolean; reason?: string };
+      }
+  > {
+    if (this.isDeleting(sessionId)) {
+      return { ok: false, conflict: true };
+    }
+
+    this.markDeleting(sessionId);
+    try {
+      const result = await persistDisconnected();
+      if (!result.ok || result.skipped || result.stale) {
+        return { ok: false, conflict: false, result };
+      }
+
+      const stoppedRuntime = this.removeInstance(sessionId, true);
+      return { ok: true, stoppedRuntime };
+    } finally {
+      this.unmarkDeleting(sessionId);
     }
   }
 

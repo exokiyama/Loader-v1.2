@@ -548,3 +548,218 @@ test('verifyWebSocketUpgrade and verifySessionOwnership handle real DatabaseRead
   );
   assert.match(out, /OK_REAL_WS_DB_ERR/);
 });
+
+test('Stop vs in-flight connection race: pending Connecting write cannot overwrite Disconnected, marker clears, runtime removed once', () => {
+  const tmpDir = makeTempDir('haxtanx-p2-stop-race-');
+  const dbFile = path.join(tmpDir, 'test_db.json');
+  try {
+    const out = runSubprocessTsx(
+      `
+      import fs from 'node:fs';
+      import assert from 'node:assert/strict';
+      import { initDb, createSessionClean, getSession, updateSessionFields } from './src/server/db.ts';
+      import { SessionManager } from './src/server/sessionManager.ts';
+
+      function deferred() {
+        let resolve;
+        const promise = new Promise((r) => { resolve = r; });
+        return { promise, resolve };
+      }
+
+      await initDb();
+      const sid = 's_stop_race';
+      await createSessionClean({
+        id: sid, ownerId: 'u1', name: 'RaceBot', status: 'Connected', botMode: 'all',
+        botEnabled: true, processFromMe: true, delays: { ment: 10, leak: 30 },
+        stats: { msgs: 0, replies: 0, cmds: 0, start: 1 }, allowedGroups: null, responseTexts: [],
+        prefix: '%', haterNames: [], owners: [], monitors: [], blocked: [], muted: [],
+        mentUsers: [], leakImages: [], createdAt: 1
+      });
+
+      const inst = SessionManager.getOrCreateInstance(sid);
+      let shutdownCalls = 0;
+      const origShutdown = inst.shutdown.bind(inst);
+      inst.shutdown = (emitDisconnectedStatus, skipPersistence) => {
+        shutdownCalls += 1;
+        assert.equal(skipPersistence, true);
+        return origShutdown(emitDisconnectedStatus, skipPersistence);
+      };
+
+      const gen = inst.connectGeneration;
+      const stopEntered = deferred();
+      const releaseStop = deferred();
+
+      const stopPromise = SessionManager.stopSession(sid, async () => {
+        stopEntered.resolve();
+        await releaseStop.promise;
+        return updateSessionFields(sid, { status: 'Disconnected' });
+      });
+
+      // Deterministic barrier: stop now holds the lifecycle marker, runtime not torn down yet.
+      await stopEntered.promise;
+      assert.equal(SessionManager.isDeleting(sid), true);
+      assert.equal(SessionManager.getInstance(sid), inst);
+
+      // A concurrent second stop must conflict cleanly.
+      const dupStop = await SessionManager.stopSession(sid, async () => ({ ok: true }));
+      assert.equal(dupStop.ok, false);
+      assert.equal(dupStop.conflict, true);
+
+      // An in-flight Connecting write using the STILL-CURRENT generation must be blocked by the marker.
+      const blockedWrite = await inst.updateConfigFields({ status: 'Connecting' }, gen);
+      assert.equal(blockedWrite, null);
+
+      // Release stop so Disconnected commits and runtime shuts down once.
+      releaseStop.resolve();
+      const stopResult = await stopPromise;
+      assert.equal(stopResult.ok, true);
+      assert.equal(stopResult.stoppedRuntime, true);
+
+      // Verify marker cleared, runtime removed exactly once, and durable DB state is Disconnected.
+      assert.equal(SessionManager.isDeleting(sid), false);
+      assert.equal(SessionManager.getInstance(sid), undefined);
+      assert.equal(SessionManager.removeInstance(sid, true), false);
+      assert.equal(shutdownCalls, 1);
+
+      const raw = JSON.parse(fs.readFileSync(process.env.LOCAL_DB_PATH, 'utf-8'));
+      assert.equal(raw.bot_sessions[sid].status, 'Disconnected');
+      assert.equal((await getSession(sid))?.status, 'Disconnected');
+      console.log('OK_STOP_RACE');
+      `,
+      { LOCAL_DB_PATH: dbFile, SUPABASE_DB_URL: undefined, DATABASE_URL: undefined }
+    );
+    assert.match(out, /OK_STOP_RACE/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Stale generation cannot persist or schedule reconnect after stop, even once marker clears', () => {
+  const tmpDir = makeTempDir('haxtanx-p2-stale-gen-');
+  const dbFile = path.join(tmpDir, 'test_db.json');
+  try {
+    const out = runSubprocessTsx(
+      `
+      import assert from 'node:assert/strict';
+      import { initDb, createSessionClean, getSession, updateSessionFields } from './src/server/db.ts';
+      import { SessionManager } from './src/server/sessionManager.ts';
+
+      await initDb();
+      const sid = 's_stale_gen';
+      await createSessionClean({
+        id: sid, ownerId: 'u1', name: 'StaleBot', status: 'Connected', botMode: 'all',
+        botEnabled: true, processFromMe: true, delays: { ment: 10, leak: 30 },
+        stats: { msgs: 0, replies: 0, cmds: 0, start: 1 }, allowedGroups: null, responseTexts: [],
+        prefix: '%', haterNames: [], owners: [], monitors: [], blocked: [], muted: [],
+        mentUsers: [], leakImages: [], createdAt: 1
+      });
+
+      const inst = SessionManager.getOrCreateInstance(sid);
+      const staleGen = inst.connectGeneration;
+      let reconnectCalled = false;
+      inst.connect = async () => { reconnectCalled = true; };
+
+      const stopResult = await SessionManager.stopSession(
+        sid,
+        () => updateSessionFields(sid, { status: 'Disconnected' })
+      );
+      assert.equal(stopResult.ok, true);
+      assert.equal(SessionManager.isDeleting(sid), false);
+      assert.notEqual(inst.connectGeneration, staleGen);
+
+      // Even after unmarkDeleting has cleared the marker, stale generation writes & reconnects are rejected.
+      const staleWrite = await inst.updateConfigFields({ status: 'Connecting' }, staleGen);
+      assert.equal(staleWrite, null);
+      assert.equal((await getSession(sid))?.status, 'Disconnected');
+
+      inst.scheduleReconnect(0, staleGen);
+      assert.equal(inst.reconnectTimer, null);
+      // Let one event-loop turn flush any accidental timer.
+      await new Promise((r) => setImmediate(r));
+      assert.equal(reconnectCalled, false);
+      console.log('OK_STALE_GEN');
+      `,
+      { LOCAL_DB_PATH: dbFile, SUPABASE_DB_URL: undefined, DATABASE_URL: undefined }
+    );
+    assert.match(out, /OK_STALE_GEN/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Failed or throwing stop persistence leaves runtime intact, clears marker, and normal connect/reconnect still work', () => {
+  const tmpDir = makeTempDir('haxtanx-p2-stop-fail-');
+  const dbFile = path.join(tmpDir, 'test_db.json');
+  try {
+    const out = runSubprocessTsx(
+      `
+      import assert from 'node:assert/strict';
+      import { initDb, createSessionClean, getSession } from './src/server/db.ts';
+      import { SessionManager } from './src/server/sessionManager.ts';
+
+      await initDb();
+      const sid = 's_stop_fail';
+      await createSessionClean({
+        id: sid, ownerId: 'u1', name: 'LiveBot', status: 'Connected', botMode: 'all',
+        botEnabled: true, processFromMe: true, delays: { ment: 10, leak: 30 },
+        stats: { msgs: 0, replies: 0, cmds: 0, start: 1 }, allowedGroups: null, responseTexts: [],
+        prefix: '%', haterNames: [], owners: [], monitors: [], blocked: [], muted: [],
+        mentUsers: [], leakImages: [], createdAt: 1
+      });
+
+      const inst = SessionManager.getOrCreateInstance(sid);
+      const gen = inst.connectGeneration;
+      let shutdownCalls = 0;
+      const origShutdown = inst.shutdown.bind(inst);
+      inst.shutdown = (...args) => { shutdownCalls += 1; return origShutdown(...args); };
+
+      // 1. Failed persistence result keeps runtime intact and clears marker.
+      const failRes = await SessionManager.stopSession(sid, async () => ({
+        ok: false,
+        skipped: false,
+        stale: false,
+        reason: 'db_error'
+      }));
+      assert.equal(failRes.ok, false);
+      assert.equal(failRes.conflict, false);
+      assert.equal(shutdownCalls, 0);
+      assert.equal(SessionManager.getInstance(sid), inst);
+      assert.equal(SessionManager.isDeleting(sid), false);
+
+      // 2. Throwing persistence error also keeps runtime intact and clears marker.
+      await assert.rejects(
+        () => SessionManager.stopSession(sid, async () => { throw new Error('db outage'); }),
+        /db outage/
+      );
+      assert.equal(shutdownCalls, 0);
+      assert.equal(SessionManager.getInstance(sid), inst);
+      assert.equal(SessionManager.isDeleting(sid), false);
+
+      // 3. Normal connection persistence still works after failed stops.
+      const updated = await inst.updateConfigFields({ status: 'Connecting' }, gen);
+      assert.equal(updated?.status, 'Connecting');
+      assert.equal((await getSession(sid))?.status, 'Connecting');
+
+      const connected = await inst.updateConfigFields({ status: 'Connected' }, gen);
+      assert.equal(connected?.status, 'Connected');
+      assert.equal((await getSession(sid))?.status, 'Connected');
+
+      // 4. Normal reconnect callback still fires for current generation when not stopped.
+      inst.isConnected = false;
+      inst.isConnecting = false;
+      let resolveReconnect;
+      const reconnectFired = new Promise((r) => { resolveReconnect = r; });
+      inst.connect = async () => { resolveReconnect(true); };
+      inst.scheduleReconnect(0, gen);
+      assert.equal(await reconnectFired, true);
+
+      SessionManager.removeInstance(sid, true);
+      console.log('OK_STOP_FAIL_AND_NORMAL');
+      `,
+      { LOCAL_DB_PATH: dbFile, SUPABASE_DB_URL: undefined, DATABASE_URL: undefined }
+    );
+    assert.match(out, /OK_STOP_FAIL_AND_NORMAL/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

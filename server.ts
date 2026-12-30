@@ -409,33 +409,26 @@ app.post('/api/sessions/stop', requireAuth, requireCsrf, async (req: Authenticat
       return;
     }
 
-    if (SessionManager.isDeleting(sessionId)) {
-      res.status(409).json({ error: 'This session is already undergoing a lifecycle operation. Please retry shortly.' });
+    const stopResult = await SessionManager.stopSession(
+      sessionId,
+      () => dbUpdateSessionFields(sessionId, { status: 'Disconnected' })
+    );
+    if (stopResult.ok === false) {
+      if ('conflict' in stopResult && stopResult.conflict) {
+        res.status(409).json({ error: 'This session is already undergoing a lifecycle operation. Please retry shortly.' });
+        return;
+      }
+      const reason = 'result' in stopResult ? stopResult.result?.reason : undefined;
+      const status = reason === 'not_found' ? 404 : reason === 'deleting' ? 409 : 503;
+      res.status(status).json({
+        error: 'Failed to persist the stopped session state. The running session was left untouched.',
+        reason: reason || 'persistence_failed'
+      });
       return;
     }
 
-    // Reuse the lifecycle guard to block concurrent starts/reconnects while the
-    // disconnected state is persisted. Keep the runtime intact if persistence fails.
-    SessionManager.markDeleting(sessionId);
-    try {
-      const updateResult = await dbUpdateSessionFields(sessionId, { status: 'Disconnected' });
-      if (!updateResult.ok || updateResult.skipped || updateResult.stale) {
-        const status = updateResult.reason === 'not_found' ? 404 : 503;
-        res.status(status).json({
-          error: 'Failed to persist the stopped session state. The running session was left untouched.',
-          reason: updateResult.reason || 'persistence_failed'
-        });
-        return;
-      }
-
-      console.log(`[REST] Shutting down session: ${sessionId}`);
-      // Status is already durable; skip shutdown-side persistence and avoid a
-      // second shutdown call so runtime teardown cannot undo the DB result.
-      SessionManager.removeInstance(sessionId, true);
-      res.json({ success: true, message: 'Bot session terminated.' });
-    } finally {
-      SessionManager.unmarkDeleting(sessionId);
-    }
+    console.log(`[REST] Shutting down session: ${sessionId}`);
+    res.json({ success: true, message: 'Bot session terminated.' });
   } catch (err) {
     console.error('[REST] Session stop error:', err instanceof Error ? err.message : 'unknown');
     res.status(err instanceof DatabaseReadError ? 503 : 500).json({
