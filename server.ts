@@ -438,7 +438,11 @@ app.post('/api/sessions/stop', requireAuth, requireCsrf, async (req: Authenticat
     }
   } catch (err) {
     console.error('[REST] Session stop error:', err instanceof Error ? err.message : 'unknown');
-    res.status(500).json({ error: 'Failed to stop bot session.' });
+    res.status(err instanceof DatabaseReadError ? 503 : 500).json({
+      error: err instanceof DatabaseReadError
+        ? 'Database temporarily unavailable; the running session was left untouched.'
+        : 'Failed to stop bot session.'
+    });
   }
 });
 
