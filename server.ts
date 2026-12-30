@@ -409,15 +409,33 @@ app.post('/api/sessions/stop', requireAuth, requireCsrf, async (req: Authenticat
       return;
     }
 
-    console.log(`[REST] Shutting down session: ${sessionId}`);
-    const inst = SessionManager.getInstance(sessionId);
-    if (inst) {
-      inst.shutdown();
-      SessionManager.removeInstance(sessionId);
+    if (SessionManager.isDeleting(sessionId)) {
+      res.status(409).json({ error: 'This session is already undergoing a lifecycle operation. Please retry shortly.' });
+      return;
     }
 
-    await dbUpdateSessionFields(sessionId, { status: 'Disconnected' });
-    res.json({ success: true, message: 'Bot session terminated.' });
+    // Reuse the lifecycle guard to block concurrent starts/reconnects while the
+    // disconnected state is persisted. Keep the runtime intact if persistence fails.
+    SessionManager.markDeleting(sessionId);
+    try {
+      const updateResult = await dbUpdateSessionFields(sessionId, { status: 'Disconnected' });
+      if (!updateResult.ok || updateResult.skipped || updateResult.stale) {
+        const status = updateResult.reason === 'not_found' ? 404 : 503;
+        res.status(status).json({
+          error: 'Failed to persist the stopped session state. The running session was left untouched.',
+          reason: updateResult.reason || 'persistence_failed'
+        });
+        return;
+      }
+
+      console.log(`[REST] Shutting down session: ${sessionId}`);
+      // Status is already durable; skip shutdown-side persistence and avoid a
+      // second shutdown call so runtime teardown cannot undo the DB result.
+      SessionManager.removeInstance(sessionId, true);
+      res.json({ success: true, message: 'Bot session terminated.' });
+    } finally {
+      SessionManager.unmarkDeleting(sessionId);
+    }
   } catch (err) {
     console.error('[REST] Session stop error:', err instanceof Error ? err.message : 'unknown');
     res.status(500).json({ error: 'Failed to stop bot session.' });
