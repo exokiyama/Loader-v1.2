@@ -1480,7 +1480,7 @@ export class WhatsAppBotInstance {
 
   private getRandomText(config: BotSession): string {
     const texts = config.responseTexts || [];
-    if (texts.length === 0) return 'Hello! Im busy.';
+    if (texts.length === 0) return 'TERI MAA K SATH BUSY HAI YE BAAP';
     return texts[Math.floor(Math.random() * texts.length)];
   }
 
