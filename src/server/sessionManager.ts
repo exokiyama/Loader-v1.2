@@ -1657,8 +1657,11 @@ export class WhatsAppBotInstance {
       const mentionsStr = mentionJids.map(j => `@${extractUserPart(j)}`).join(' ');
       const sessionConfig = await this.getSessionConfig();
       const lpcTexts = readSessionTemplateLines(sessionConfig, 'lpc.txt');
-      const selectedText = lpcTexts.length > 0
-        ? lpcTexts[Math.floor(Math.random() * lpcTexts.length)]
+      const safeLpcTexts = lpcTexts.filter(line =>
+        !/rape|kill|murder|chut|lund|rand|randi|gawar|jahil|maa|didi|bitch|whore|fuck/i.test(line)
+      );
+      const selectedText = safeLpcTexts.length > 0
+        ? safeLpcTexts[Math.floor(Math.random() * safeLpcTexts.length)]
         : '';
 
       if (!selectedText) {
@@ -1668,7 +1671,7 @@ export class WhatsAppBotInstance {
           skippedInvalid: invalidTokens,
           skippedUnverified,
           truncatedCount,
-          error: 'No LPC text is configured. Add text to lpc.txt first.'
+          error: 'No safe LPC text is configured. Add a neutral text line to lpc.txt first.'
         };
       }
 
@@ -2289,7 +2292,7 @@ export class WhatsAppBotInstance {
       case 'read':
       case 'autoread': {
         const value = args[1]?.toLowerCase();
-        if (!['on', 'off'].includes(value || '')) return reply(`❌ Usage: ${prefix}${command} on|off`);
+        if (!['on', 'off'].includes(value || '')) return reply(`❌ Usage: ${prefix}${cmd} on|off`);
         const enabled = value === 'on';
         const saved = await updateDoc(sessionRef, { autoRead: enabled });
         if (saved?.ok === false) return reply('❌ Could not save the auto-read setting. Please try again.');
