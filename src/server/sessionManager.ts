@@ -2393,16 +2393,26 @@ export class WhatsAppBotInstance {
           await reply('⚠️ Ban checker is not configured. Set ULTRON_API_KEY on the server.');
           break;
         }
+        let report: string;
         try {
           const result = await checkBanStatus(number, apiKey);
-          const report = formatBanCheckReport(result);
-          const imagePath = path.resolve(process.cwd(), 'public/assets/branding/anos-ban-checker.png');
-          const imageBuffer = fs.readFileSync(imagePath);
-          if (!imageBuffer.length) throw new Error('Artwork unavailable');
-          await this.sendSafe(chatJid, { image: imageBuffer, caption: report.slice(0, 1024) }, { quoted: msg });
+          report = formatBanCheckReport(result);
         } catch (error) {
-          const safeMessage = error instanceof Error ? error.message : 'Ban check unavailable';
+          const safeMessage = error instanceof Error && /timed out|HTTP \\d{3}|invalid|contradictory|not configured/i.test(error.message)
+            ? error.message
+            : 'The Ban Checker API is temporarily unavailable';
           await reply(`⚠️ Ban check failed: ${safeMessage}. Please try again later.`);
+          break;
+        }
+
+        // Keep the verified API result available even if optional artwork is missing.
+        const imagePath = path.resolve(process.cwd(), 'public/assets/branding/anos-ban-checker.png');
+        try {
+          const imageBuffer = fs.readFileSync(imagePath);
+          if (!imageBuffer.length) throw new Error('Empty Ban Checker artwork');
+          await this.sendSafe(chatJid, { image: imageBuffer, caption: report.slice(0, 1024) }, { quoted: msg });
+        } catch {
+          await reply(report);
         }
         break;
       }
