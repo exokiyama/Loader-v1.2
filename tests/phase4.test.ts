@@ -262,7 +262,7 @@ test('Phase 4A/4C: wipe failure preserves running timers; success preserves othe
       await createSessionClean(base('s_other'));
       await saveBaileysCreds('s_wipe', { creds: 'keep-me' });
       await saveBaileysKey('s_wipe', 'k1', { v: 1 });
-      await addLog('s_wipe', { id: 'l1', timestamp: 1, level: 'info', message: 'keep-log' });
+      await addLog('s_wipe', { id: 'l1', timestamp: Date.now(), level: 'info', message: 'keep-log' });
 
       const inst = SessionManager.getOrCreateInstance('s_wipe');
       const timer = setInterval(() => {}, 60_000);
