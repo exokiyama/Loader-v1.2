@@ -73,7 +73,7 @@ test('returns only a validated ACTIVE verdict', async () => {
     new Response(JSON.stringify({ status: 'success', data: { status: 'ACTIVE', isBanned: false, reason: 'incorrect', violation_code: null, violation_type: null } }), { status: 200 })
   );
   assert.deepEqual(result, { number: '923001234567', status: 'ACTIVE', isBanned: false, reason: 'incorrect' });
-  assert.match(formatBanCheckReport(result), /Status: ACTIVE/);
+  assert.match(formatBanCheckReport(result), /WhatsApp Status  •  ACTIVE/);
 });
 
 test('maps documented violation codes for a BANNED verdict', async () => {
