@@ -1725,11 +1725,13 @@ private async runHaxSpam(chatJid: string, config: BotSession) {
     const watermark = getRandomWatermark();
 const footerCount = (this.haxFooterCounts.get(chatJid) || 0) + 1;
 
-const textToSend = `${activeHater} "" ${rawText}\n\n${watermark}\n乂 ❥ ${footerCount} 父 ✧`;
+const textToSend = `${activeHater} ${rawText}\n\n${watermark}\n乂 ❥ ${footerCount} 父 ✧`;
 
     await this.sock.sendMessage(chatJid, { text: textToSend });
-    await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
 
+this.haxFooterCounts.set(chatJid, footerCount);
+
+await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
     const sessionRef = doc(db, 'sessions', this.sessionId);
     await updateDoc(sessionRef, {
       'stats.replies': config.stats.replies + 1
