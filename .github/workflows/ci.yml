@@ -34,7 +34,7 @@ jobs:
         run: git diff --exit-code -- package.json bun.lock
 
       - name: Phase regression tests
-        run: bunx tsx --test tests/phase2.test.ts tests/phase4.test.ts tests/phase4d.test.ts tests/phase5.test.ts tests/phase6_10.test.ts
+        run: bunx tsx --test tests/phase2.test.ts tests/phase4.test.ts tests/phase4d.test.ts tests/phase5.test.ts tests/phase6_10.test.ts tests/banChecker.test.ts
 
       - name: TypeScript check
         run: bun run lint
