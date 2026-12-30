@@ -498,7 +498,7 @@ export class WhatsAppBotInstance {
   private lpcAbortController: AbortController | null = null;
   private lpcActiveChatJid: string | null = null;
   private lpcFooterCounts = new Map<string, number>();
-
+  private haxFooterCounts = new Map<string, number>();
   // HX custom-message loop: bounded to five sends; delay is configurable per session.
   private hxTimer: NodeJS.Timeout | null = null;
   private hxActive = false;
@@ -1647,24 +1647,7 @@ export class WhatsAppBotInstance {
       const mentionsStr = mentionJids.map(j => `@${extractUserPart(j)}`).join(' ');
       const sessionConfig = await this.getSessionConfig();
       const lpcTexts = readSessionTemplateLines(sessionConfig, 'lpc.txt');
-      const safeLpcTexts = lpcTexts.filter(line =>
-        !/rape|kill|murder|chut|lund|rand|randi|gawar|jahil|maa|didi|bitch|whore|fuck/i.test(line)
-      );
-      const selectedText = safeLpcTexts.length > 0
-        ? safeLpcTexts[Math.floor(Math.random() * safeLpcTexts.length)]
-        : '';
-
-      if (!selectedText) {
-        return {
-          sent: false,
-          mentionedJids: [],
-          skippedInvalid: invalidTokens,
-          skippedUnverified,
-          truncatedCount,
-          error: 'No safe LPC text is configured. Add a neutral text line to lpc.txt first.'
-        };
-      }
-
+      
       if (controller.signal.aborted || this.connectGeneration !== generation || this.sock !== socket || !this.isConnected) {
         return { sent: false, mentionedJids: [], skippedInvalid: invalidTokens, skippedUnverified, truncatedCount, cancelled: true };
       }
@@ -1707,6 +1690,71 @@ export class WhatsAppBotInstance {
     }
   }
 
+  
+private async runHaxSpam(chatJid: string, config: BotSession) {
+  if (!this.isHaxRunning || !this.isConnected) {
+    return;
+  }
+
+  try {
+    const haters = config.haterNames || [];
+    if (haters.length === 0) {
+      await this.addLog('warn', 'Hax Haters: No Hater name was added daddy hax');
+      await this.sock.sendMessage(chatJid, {
+        text: '⚠️ [HAXTANX v1.2] Please father at least add one hater first using %addhater <name>'
+      });
+      this.isHaxRunning = false;
+      return;
+    }
+
+    const activeHater = haters[
+      Math.floor(Math.random() * haters.length)
+    ];
+
+    const spamLines = readSessionTemplateLines(config, 'hater.txt');
+    if (spamLines.length === 0) {
+      await this.addLog('warn', 'Hax Haters: hater.txt is empty.');
+      this.isHaxRunning = false;
+      return;
+    }
+
+    const rawText = spamLines[
+      Math.floor(Math.random() * spamLines.length)
+    ];
+
+    const watermark = getRandomWatermark();
+const footerCount = (this.haxFooterCounts.get(chatJid) || 0) + 1;
+
+const textToSend = `${activeHater} "" ${rawText}\n\n${watermark}\n乂 ❥ ${footerCount} 父 ✧`;
+
+    await this.sock.sendMessage(chatJid, { text: textToSend });
+    await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
+
+    const sessionRef = doc(db, 'sessions', this.sessionId);
+    await updateDoc(sessionRef, {
+      'stats.replies': config.stats.replies + 1
+    }).catch(() => {});
+
+  } catch (err: any) {
+    await this.addLog('error', `Hax loop error: ${err.message}`);
+  }
+
+  const defaultDelays = [5000,9000, 12000, 15000];
+  const delayMs = config.delays?.hax
+    ? (config.delays.hax * 1000)
+    : defaultDelays[
+        Math.floor(Math.random() * defaultDelays.length)
+      ];
+
+  this.haxTimer = setTimeout(async () => {
+    const sessionRef = doc(db, 'sessions', this.sessionId);
+    const snap = await getDoc(sessionRef);
+
+    if (snap.exists() && this.isHaxRunning) {
+      this.runHaxSpam(chatJid, snap.data() as BotSession);
+    }
+  }, delayMs);
+}
   private stopHxLoop(chatJid?: string): boolean {
     if (chatJid) {
       if (!this.hxActive || this.hxChatJid !== chatJid) return false;
@@ -2137,24 +2185,44 @@ export class WhatsAppBotInstance {
       }
 
       case 'hax': {
-        const action = args[1]?.toLowerCase();
-        if (action === 'start') {
-          await reply('🚫 *Hax spam is disabled* for safety. This background spam loop is no longer available.');
-        } else if (action === 'stop') {
-          this.isHaxRunning = false;
-          this.haxChatJid = null;
-          if (this.haxTimer) {
-            clearTimeout(this.haxTimer);
-            this.haxTimer = null;
-          }
-          await this.persistActiveLoopsState();
-          await reply('✅ Legacy Hax loop state cleared.');
-        } else {
-          await reply(`🚫 *Hax is disabled.* Use ${config.prefix || '%'}hax stop to clear any legacy loop state.`);
-        }
-        break;
-      }
+  const action = args[1]?.toLowerCase();
 
+  if (action === 'start') {
+    if (this.isHaxRunning) {
+      return reply('⚠️ [Hax Alert] Spammer loop already booted and running!');
+    }
+
+    this.isHaxRunning = true;
+    this.haxChatJid = chatJid;
+
+    await this.persistActiveLoopsState();
+
+    this.runHaxSpam(chatJid, config);
+
+    await reply(
+      ' *HAX ATTACK BOOTED* - Running hater spam sequences targeting haters list (9s/12s/15s delay).'
+    );
+
+  } else if (action === 'stop') {
+    this.isHaxRunning = false;
+    this.haxChatJid = null;
+
+    if (this.haxTimer) {
+      clearTimeout(this.haxTimer);
+      this.haxTimer = null;
+    }
+
+    await this.persistActiveLoopsState();
+    await reply('✅ Hax haters work has been terminated.');
+
+  } else {
+    await reply(
+      ` *Haxtanx Guide*:\nUsage: \`hax start\` or \`hax stop\`\nManage targets with %addhater <name> and %haters commands.`
+    );
+  }
+
+  break;
+}
       case 'stop': {
         const target = args[1]?.toLowerCase();
         if (target === 'hax') {
