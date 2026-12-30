@@ -20,8 +20,45 @@ export const SESSION_COOKIE_NAME = 'haxtanx_session';
 export const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 export const CSRF_HEADER_NAME = 'x-csrf-token';
 
-// Signing/pepper secret read from env, with ephemeral random fallback (never hardcoded)
-const SESSION_SECRET = process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+export const MIN_SESSION_SECRET_LENGTH = 32;
+
+let ephemeralDevSecret: string | null = null;
+let warnedWeakDevSecret = false;
+
+export function resolveSessionSecret(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.SESSION_SECRET?.trim() || '';
+  const isProd = env.NODE_ENV === 'production';
+
+  if (configured.length >= MIN_SESSION_SECRET_LENGTH) {
+    return configured;
+  }
+
+  if (isProd) {
+    throw new Error(
+      `SESSION_SECRET must be set to a stable secret of at least ${MIN_SESSION_SECRET_LENGTH} characters in production.`
+    );
+  }
+
+  if (!warnedWeakDevSecret) {
+    warnedWeakDevSecret = true;
+    console.warn(
+      `[AUTH] SESSION_SECRET is missing or shorter than ${MIN_SESSION_SECRET_LENGTH} characters. Using an ephemeral process-local secret for non-production; sessions will reset on restart.`
+    );
+  }
+
+  if (!ephemeralDevSecret) {
+    ephemeralDevSecret = crypto.randomBytes(32).toString('hex');
+  }
+  return ephemeralDevSecret;
+}
+
+export function validateAuthConfig(env: NodeJS.ProcessEnv = process.env): void {
+  resolveSessionSecret(env);
+}
+
+function getSessionSecret(): string {
+  return resolveSessionSecret(process.env);
+}
 
 const SCRYPT_N = 16384;
 const SCRYPT_R = 8;
@@ -112,7 +149,7 @@ export async function verifyPassword(password: string, storedHash: string): Prom
 
 export function hashSessionToken(rawToken: string): string {
   return crypto
-    .createHmac('sha256', SESSION_SECRET)
+    .createHmac('sha256', getSessionSecret())
     .update(rawToken)
     .digest('hex');
 }

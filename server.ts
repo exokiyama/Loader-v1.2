@@ -9,16 +9,16 @@ import fs from 'fs';
 
 import {
   initDb,
+  checkDatabaseReadiness,
+  createSessionClean,
   DatabaseReadError,
   getSessions as dbGetSessions,
   getAllSessions as dbGetAllSessions,
   getAllActiveSessions,
   getSession as dbGetSession,
-  saveSession as dbSaveSession,
   updateSessionFields as dbUpdateSessionFields,
   deleteSession as dbDeleteSession,
   getLogs as dbGetLogs,
-  clearLogs as dbClearLogs,
   getUser,
   registerUser,
   updateUserPasswordHash
@@ -40,6 +40,7 @@ import {
   requireCsrf,
   sanitizeSessionUpdateFields,
   setSessionCookie,
+  validateAuthConfig,
   validateEmail,
   validatePassword,
   validateSessionId,
@@ -143,6 +144,9 @@ async function autoStartActiveSessions() {
     const active = await getAllActiveSessions();
     console.log(`[SYS] Found ${active.length} active bot configurations to restore connection.`);
     for (const data of active) {
+      if (SessionManager.isDeleting(data.id)) {
+        continue;
+      }
       console.log(`[SYS] Reconnecting active session ID: ${data.id}`);
       const inst = SessionManager.getOrCreateInstance(data.id);
       bindBotEvents(data.id, inst);
@@ -178,6 +182,23 @@ const registerRateLimiter = createRateLimiter({
 // =======================================================
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', uptime: process.uptime() });
+});
+
+app.get('/api/ready', async (_req, res) => {
+  const status = await checkDatabaseReadiness();
+  if (status.ready) {
+    res.status(200).json({
+      status: 'ready',
+      storage: status.backend,
+      fallbackActive: status.fallbackActive
+    });
+    return;
+  }
+  res.status(503).json({
+    status: 'not_ready',
+    storage: status.backend,
+    reason: status.error || 'Database storage is unavailable.'
+  });
 });
 
 // =======================================================
@@ -339,6 +360,11 @@ app.post('/api/sessions/start', requireAuth, requireCsrf, async (req: Authentica
       return;
     }
 
+    if (SessionManager.isDeleting(sessionId)) {
+      res.status(409).json({ error: 'This session is currently being deleted. Please retry shortly.' });
+      return;
+    }
+
     console.log(`[REST] Booting session: ${sessionId}`);
     const inst = SessionManager.getOrCreateInstance(sessionId);
     bindBotEvents(sessionId, inst);
@@ -411,8 +437,11 @@ app.post('/api/sessions/wipe', requireAuth, requireCsrf, async (req: Authenticat
 
     if (!updateResult.ok || updateResult.skipped || updateResult.stale) {
       console.error('[REST] Safe session wipe persistence failed:', updateResult.reason || 'unknown');
-      res.status(updateResult.reason === 'not_found' ? 404 : 503).json({
-        error: 'Failed to clear temporary session data.',
+      const status = updateResult.reason === 'not_found' ? 404 : updateResult.reason === 'deleting' ? 409 : 503;
+      res.status(status).json({
+        error: updateResult.reason === 'deleting'
+          ? 'This session is currently being deleted.'
+          : 'Failed to clear temporary session data.',
         reason: updateResult.reason || 'persistence_failed'
       });
       return;
@@ -516,8 +545,16 @@ app.post('/api/supabase/sessions/create', requireAuth, requireCsrf, async (req: 
       createdAt: Date.now()
     };
 
-    const saveResult = await dbSaveSession(safeSession);
+    const saveResult = await createSessionClean(safeSession);
     if (!saveResult.ok || saveResult.skipped || saveResult.stale) {
+      if (saveResult.reason === 'superseded_by_newer_version') {
+        res.status(409).json({ error: 'A bot profile with this ID already exists.' });
+        return;
+      }
+      if (saveResult.reason === 'deleting') {
+        res.status(409).json({ error: 'This session ID is currently being deleted. Please retry shortly.' });
+        return;
+      }
       console.error('[REST] Create session persistence failed:', saveResult.reason || 'unknown');
       res.status(saveResult.reason === 'not_found' ? 404 : 503).json({
         error: 'Failed to persist session profile.',
@@ -562,8 +599,11 @@ app.post('/api/supabase/sessions/update', requireAuth, requireCsrf, async (req: 
     const updateResult = await dbUpdateSessionFields(sessionId, sanitizedFields);
     if (!updateResult.ok || updateResult.skipped || updateResult.stale) {
       console.error('[REST] Update session persistence failed:', updateResult.reason || 'unknown');
-      res.status(updateResult.reason === 'not_found' ? 404 : 503).json({
-        error: 'Failed to persist session update.',
+      const status = updateResult.reason === 'not_found' ? 404 : updateResult.reason === 'deleting' ? 409 : 503;
+      res.status(status).json({
+        error: updateResult.reason === 'deleting'
+          ? 'This session is currently being deleted.'
+          : 'Failed to persist session update.',
         reason: updateResult.reason || 'persistence_failed'
       });
       return;
@@ -590,19 +630,33 @@ app.post('/api/supabase/sessions/delete', requireAuth, requireCsrf, async (req: 
       return;
     }
 
-    const deleted = await dbDeleteSession(sessionId);
-    if (!deleted) {
-      console.error('[REST] Delete session persistence failed for:', sessionId);
-      res.status(503).json({ error: 'Failed to persist session deletion.' });
-      return;
-    }
+    // Mark deleting and tear down active runtime first so in-flight writes cannot race with deletion
+    SessionManager.markDeleting(sessionId);
+    try {
+      SessionManager.removeInstance(sessionId, true);
 
-    const inst = SessionManager.getInstance(sessionId);
-    if (inst) {
-      inst.shutdown();
-      SessionManager.removeInstance(sessionId);
+      const deleted = await dbDeleteSession(sessionId);
+      if (!deleted) {
+        console.error('[REST] Delete session persistence failed for:', sessionId);
+        res.status(503).json({ error: 'Failed to persist session deletion.' });
+        return;
+      }
+
+      const clients = wssClients.get(sessionId);
+      if (clients) {
+        for (const ws of clients) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'error', status: 404, error: 'Session was deleted.' }));
+            ws.close(1000, 'Session deleted');
+          }
+        }
+        wssClients.delete(sessionId);
+      }
+
+      res.json({ success: true });
+    } finally {
+      SessionManager.unmarkDeleting(sessionId);
     }
-    res.json({ success: true });
   } catch (err) {
     console.error('[REST] Delete session error:', err instanceof Error ? err.message : 'unknown');
     res.status(500).json({ error: 'Failed to delete session.' });
@@ -717,8 +771,12 @@ server.on('upgrade', async (req, socket, head) => {
       wsAuthUsers.set(ws, authResult.user);
       wss.emit('connection', ws, req);
     });
-  } catch {
-    socket.write('HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n');
+  } catch (err) {
+    if (err instanceof DatabaseReadError) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\nConnection: close\r\n\r\n');
+    } else {
+      socket.write('HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n');
+    }
     socket.destroy();
   }
 });
@@ -751,8 +809,12 @@ wss.on('connection', (ws) => {
 
         const access = await verifySessionOwnership(wsUser, sessionId);
         if (!access.ok) {
-          ws.send(JSON.stringify({ type: 'error', error: access.error }));
-          ws.close(1008, 'Unauthorized subscription');
+          ws.send(JSON.stringify({ type: 'error', status: access.status, error: access.error }));
+          if (access.status === 503) {
+            ws.close(1013, 'Service temporarily unavailable');
+          } else {
+            ws.close(1008, 'Unauthorized subscription');
+          }
           return;
         }
 
@@ -837,6 +899,7 @@ app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
 
 // Integrate Vite's developer mode SPA proxying or Production builds
 async function startServer() {
+  validateAuthConfig();
   await initDb();
   await bootstrapAdminFromEnv();
 

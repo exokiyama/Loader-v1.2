@@ -34,12 +34,16 @@ export interface AuthSessionRecord {
 }
 
 const DATA_DIR = path.join(process.cwd(), 'data');
-if (!fs.existsSync(DATA_DIR)) {
+function resolveLocalDbPath(): string {
+  const custom = process.env.LOCAL_DB_PATH?.trim();
+  return custom ? path.resolve(custom) : path.join(DATA_DIR, 'supabase_db.json');
+}
+const LOCAL_DB_PATH = resolveLocalDbPath();
+if (!process.env.LOCAL_DB_PATH && !fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
-const LOCAL_DB_PATH = path.join(DATA_DIR, 'supabase_db.json');
 
-interface LocalDbSchema {
+export interface LocalDbSchema {
   users: Array<{
     id: string;
     username: string;
@@ -55,6 +59,9 @@ interface LocalDbSchema {
   bot_logs: Record<string, LogEntry[]>;
 }
 
+const VALID_BOT_STATUSES = new Set(['Disconnected', 'Connecting', 'Connected', 'Error']);
+const VALID_LOG_LEVELS = new Set(['info', 'success', 'warn', 'error', 'cmd', 'msg', 'sys']);
+
 let localDb: LocalDbSchema = {
   users: [],
   auth_sessions: {},
@@ -69,74 +76,219 @@ function isRecord(value: unknown): value is Record<string, any> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+/**
+ * Validates the root shape, collection shapes, and critical individual records
+ * of a local JSON database payload. Rejects malformed critical data instead of
+ * silently discarding it, while allowing missing optional collections to default.
+ */
+export function validateLocalDbPayload(parsed: unknown): LocalDbSchema {
+  if (!isRecord(parsed)) {
+    throw new Error('Local database root must be a JSON object');
+  }
+
+  const collectionShapes: Array<[string, (value: unknown) => boolean]> = [
+    ['users', Array.isArray],
+    ['auth_sessions', isRecord],
+    ['bot_sessions', isRecord],
+    ['baileys_creds', isRecord],
+    ['baileys_keys', isRecord],
+    ['bot_logs', isRecord]
+  ];
+  for (const [key, isValid] of collectionShapes) {
+    if (Object.prototype.hasOwnProperty.call(parsed, key) && !isValid(parsed[key])) {
+      throw new Error(`Local database collection "${key}" has an invalid shape`);
+    }
+  }
+
+  // Validate users
+  const rawUsers = Array.isArray(parsed.users) ? parsed.users : [];
+  for (let i = 0; i < rawUsers.length; i++) {
+    const user = rawUsers[i];
+    if (!isRecord(user)) {
+      throw new Error(`Local database users[${i}] is not an object`);
+    }
+    if (
+      !isNonEmptyString(user.id) ||
+      !isNonEmptyString(user.username) ||
+      !isNonEmptyString(user.email) ||
+      !isNonEmptyString(user.password_hash) ||
+      !isFiniteNumber(user.created_at)
+    ) {
+      throw new Error(`Local database users[${i}] is missing required valid fields`);
+    }
+    if (user.is_admin !== undefined && typeof user.is_admin !== 'boolean') {
+      throw new Error(`Local database users[${i}].is_admin must be a boolean`);
+    }
+  }
+
+  // Validate auth_sessions
+  const rawAuthSessions = isRecord(parsed.auth_sessions) ? parsed.auth_sessions : {};
+  for (const [key, sess] of Object.entries(rawAuthSessions)) {
+    if (!isRecord(sess)) {
+      throw new Error(`Local database auth_sessions["${key}"] is not an object`);
+    }
+    if (
+      !isNonEmptyString(sess.token_hash) ||
+      !isNonEmptyString(sess.user_id) ||
+      !isNonEmptyString(sess.csrf_token) ||
+      !isFiniteNumber(sess.expires_at) ||
+      !isFiniteNumber(sess.created_at)
+    ) {
+      throw new Error(`Local database auth_sessions["${key}"] is missing required valid fields`);
+    }
+  }
+
+  // Validate bot_sessions
+  const rawBotSessions = isRecord(parsed.bot_sessions) ? parsed.bot_sessions : {};
+  for (const [key, bot] of Object.entries(rawBotSessions)) {
+    if (!isRecord(bot)) {
+      throw new Error(`Local database bot_sessions["${key}"] is not an object`);
+    }
+    if (
+      !isNonEmptyString(bot.id) ||
+      !isNonEmptyString(bot.ownerId) ||
+      !isNonEmptyString(bot.name) ||
+      typeof bot.status !== 'string' ||
+      !VALID_BOT_STATUSES.has(bot.status)
+    ) {
+      throw new Error(`Local database bot_sessions["${key}"] is missing required valid fields`);
+    }
+  }
+
+  // Validate baileys_creds (accept plain object or JSON-serialized plain object string for historical compat)
+  const rawCreds = isRecord(parsed.baileys_creds) ? parsed.baileys_creds : {};
+  for (const [sessionId, cred] of Object.entries(rawCreds)) {
+    if (!isNonEmptyString(sessionId)) {
+      throw new Error('Local database baileys_creds contains an empty session ID key');
+    }
+    if (isRecord(cred)) {
+      continue;
+    }
+    if (typeof cred === 'string') {
+      try {
+        const reparsed = JSON.parse(cred);
+        if (!isRecord(reparsed)) {
+          throw new Error('serialized creds did not parse to an object');
+        }
+        continue;
+      } catch {
+        throw new Error(`Local database baileys_creds["${sessionId}"] is malformed serialized JSON`);
+      }
+    }
+    throw new Error(`Local database baileys_creds["${sessionId}"] must be an object record`);
+  }
+
+  // Validate baileys_keys
+  const rawKeys = isRecord(parsed.baileys_keys) ? parsed.baileys_keys : {};
+  for (const [sessionId, sessionKeys] of Object.entries(rawKeys)) {
+    if (!isRecord(sessionKeys)) {
+      throw new Error(`Local database baileys_keys["${sessionId}"] is not an object`);
+    }
+    for (const [keyId, val] of Object.entries(sessionKeys)) {
+      if (!isNonEmptyString(keyId)) {
+        throw new Error(`Local database baileys_keys["${sessionId}"] contains an empty key ID`);
+      }
+      if (val === null || val === undefined || typeof val === 'function' || typeof val === 'symbol') {
+        throw new Error(`Local database baileys_keys["${sessionId}"]["${keyId}"] has an invalid value`);
+      }
+      const validPrimitive = typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean';
+      if (!validPrimitive && typeof val !== 'object') {
+        throw new Error(`Local database baileys_keys["${sessionId}"]["${keyId}"] has an unsupported value type`);
+      }
+    }
+  }
+
+  // Validate bot_logs
+  const rawLogs = isRecord(parsed.bot_logs) ? parsed.bot_logs : {};
+  for (const [sessionId, entries] of Object.entries(rawLogs)) {
+    if (!Array.isArray(entries)) {
+      throw new Error(`Local database bot_logs["${sessionId}"] is not an array`);
+    }
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (!isRecord(entry)) {
+        throw new Error(`Local database bot_logs["${sessionId}"][${i}] is not an object`);
+      }
+      if (
+        !isNonEmptyString(entry.id) ||
+        !isFiniteNumber(entry.timestamp) ||
+        typeof entry.level !== 'string' ||
+        !VALID_LOG_LEVELS.has(entry.level) ||
+        typeof entry.message !== 'string'
+      ) {
+        throw new Error(`Local database bot_logs["${sessionId}"][${i}] is missing required valid fields`);
+      }
+    }
+  }
+
+  return {
+    users: rawUsers,
+    auth_sessions: rawAuthSessions,
+    bot_sessions: rawBotSessions,
+    baileys_creds: rawCreds,
+    baileys_keys: rawKeys,
+    bot_logs: rawLogs
+  };
+}
+
 function loadLocalDbFromDisk(): boolean {
-  if (!fs.existsSync(LOCAL_DB_PATH)) {
+  const dbPath = resolveLocalDbPath();
+  if (!fs.existsSync(dbPath)) {
+    localDb = {
+      users: [],
+      auth_sessions: {},
+      bot_sessions: {},
+      baileys_creds: {},
+      baileys_keys: {},
+      bot_logs: {}
+    };
     localDbLoadError = null;
     return true;
   }
 
   try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(LOCAL_DB_PATH, 'utf-8'));
-    if (!isRecord(parsed)) {
-      throw new Error('Local database root must be a JSON object');
-    }
-
-    // Missing collections are allowed for additive migrations, but a present
-    // collection with the wrong shape must never be treated as an empty database.
-    // Doing so could overwrite recoverable user/session/auth data on the next write.
-    const collectionShapes: Array<[string, (value: unknown) => boolean]> = [
-      ['users', Array.isArray],
-      ['auth_sessions', isRecord],
-      ['bot_sessions', isRecord],
-      ['baileys_creds', isRecord],
-      ['baileys_keys', isRecord],
-      ['bot_logs', isRecord]
-    ];
-    for (const [key, isValid] of collectionShapes) {
-      if (Object.prototype.hasOwnProperty.call(parsed, key) && !isValid(parsed[key])) {
-        throw new Error(`Local database collection "${key}" has an invalid shape`);
-      }
-    }
-
-    if (Array.isArray(parsed.users) && !parsed.users.every((user: unknown) => isRecord(user))) {
-      throw new Error('Local database users collection contains an invalid record');
-    }
-    if (isRecord(parsed.auth_sessions) && !Object.values(parsed.auth_sessions).every(isRecord)) {
-      throw new Error('Local database auth_sessions collection contains an invalid record');
-    }
-    if (isRecord(parsed.bot_sessions) && !Object.values(parsed.bot_sessions).every(isRecord)) {
-      throw new Error('Local database bot_sessions collection contains an invalid record');
-    }
-    if (isRecord(parsed.baileys_keys) && !Object.values(parsed.baileys_keys).every(isRecord)) {
-      throw new Error('Local database baileys_keys collection contains an invalid record');
-    }
-    if (isRecord(parsed.bot_logs) && !Object.values(parsed.bot_logs).every(Array.isArray)) {
-      throw new Error('Local database bot_logs collection contains an invalid record');
-    }
-
-    localDb = {
-      users: Array.isArray(parsed.users) ? parsed.users : [],
-      auth_sessions: isRecord(parsed.auth_sessions) ? parsed.auth_sessions : {},
-      bot_sessions: isRecord(parsed.bot_sessions) ? parsed.bot_sessions : {},
-      baileys_creds: isRecord(parsed.baileys_creds) ? parsed.baileys_creds : {},
-      baileys_keys: isRecord(parsed.baileys_keys) ? parsed.baileys_keys : {},
-      bot_logs: isRecord(parsed.bot_logs) ? parsed.bot_logs : {}
-    };
+    const parsed: unknown = JSON.parse(fs.readFileSync(dbPath, 'utf-8'));
+    localDb = validateLocalDbPayload(parsed);
     localDbLoadError = null;
     console.log(`[DB] Loaded local database: ${localDb.users.length} users, ${Object.keys(localDb.bot_sessions).length} sessions.`);
     return true;
   } catch (err) {
     localDbLoadError = err instanceof Error ? err : new Error('Unknown local database read error');
-    console.error('[DB] Failed to read local database; writes are disabled to protect existing data:', localDbLoadError);
+    console.error('[DB] Failed to read local database; writes are disabled to protect existing data:', localDbLoadError.message);
     return false;
   }
 }
 
+export type DatabaseBackend = 'postgres' | 'local' | 'unavailable';
+
+export interface DatabaseStatus {
+  ready: boolean;
+  backend: DatabaseBackend;
+  fallbackActive: boolean;
+  error?: string;
+}
+
 const pgConnString = process.env.SUPABASE_DB_URL || process.env.DATABASE_URL;
+const dbConfiguredPostgres = Boolean(pgConnString);
 let pgPool: pg.Pool | null = null;
+let dbBackend: DatabaseBackend = dbConfiguredPostgres ? 'unavailable' : 'local';
+let dbFallbackActive = false;
+let dbInitError: string | null = null;
+
+// Cached readiness probe to avoid hammering Postgres on frequent probe calls
+const READINESS_CACHE_TTL_MS = 10_000;
+let cachedReadiness: { result: DatabaseStatus; checkedAt: number } | null = null;
 
 if (pgConnString) {
-  console.log('[DB] Found Postgres Connection string. Initializing Postgres Client Pool...');
+  console.log('[DB] Found Postgres connection string. Initializing Postgres client pool...');
   pgPool = new Pool({
     connectionString: pgConnString,
     ssl: { rejectUnauthorized: false },
@@ -146,24 +298,86 @@ if (pgConnString) {
     allowExitOnIdle: false,
   });
   pgPool.on('error', (err) => {
-    console.error('[DB] Unexpected error on Postgres client pool:', err);
+    console.error('[DB] Unexpected error on Postgres client pool:', err?.message || 'unknown');
+    cachedReadiness = null;
   });
 } else {
-  console.log('[DB] No Postgres Connection string found. Using local JSON database cache fallback.');
+  console.log('[DB] No Postgres connection string configured. Using local JSON database.');
   loadLocalDbFromDisk();
+  dbBackend = localDbLoadError ? 'unavailable' : 'local';
+  dbInitError = localDbLoadError ? localDbLoadError.message : null;
+}
+
+export function getDatabaseStatus(): DatabaseStatus {
+  if (dbBackend === 'postgres' && pgPool) {
+    return { ready: !dbInitError, backend: 'postgres', fallbackActive: false, ...(dbInitError ? { error: dbInitError } : {}) };
+  }
+  if (dbBackend === 'local') {
+    if (localDbLoadError) {
+      return {
+        ready: false,
+        backend: 'unavailable',
+        fallbackActive: dbFallbackActive,
+        error: 'Local database failed validation.'
+      };
+    }
+    return { ready: true, backend: 'local', fallbackActive: dbFallbackActive };
+  }
+  return {
+    ready: false,
+    backend: 'unavailable',
+    fallbackActive: dbFallbackActive,
+    error: dbInitError || 'Database storage is unavailable.'
+  };
+}
+
+export async function checkDatabaseReadiness(forceRefresh = false): Promise<DatabaseStatus> {
+  const now = Date.now();
+  if (!forceRefresh && cachedReadiness && now - cachedReadiness.checkedAt < READINESS_CACHE_TTL_MS) {
+    return cachedReadiness.result;
+  }
+
+  let result: DatabaseStatus;
+  if (pgPool && dbBackend === 'postgres') {
+    try {
+      await pgPool.query('SELECT 1');
+      result = { ready: true, backend: 'postgres', fallbackActive: false };
+    } catch {
+      result = {
+        ready: false,
+        backend: 'unavailable',
+        fallbackActive: false,
+        error: 'Configured database is temporarily unreachable.'
+      };
+    }
+  } else {
+    result = getDatabaseStatus();
+  }
+
+  cachedReadiness = { result, checkedAt: now };
+  return result;
 }
 
 function saveLocalDb(): boolean {
   if (pgPool) return true;
+  if (dbBackend !== 'local') {
+    console.error('[DB] Refusing local write while active storage backend is not local.');
+    return false;
+  }
   if (localDbLoadError) {
     console.error('[DB] Refusing to overwrite an unreadable local database.');
     return false;
   }
 
-  const temporaryPath = `${LOCAL_DB_PATH}.${process.pid}.tmp`;
+  const dbPath = resolveLocalDbPath();
+  const parentDir = path.dirname(dbPath);
+  const temporaryPath = `${dbPath}.${process.pid}.${Date.now()}.tmp`;
   try {
+    if (!fs.existsSync(parentDir)) {
+      fs.mkdirSync(parentDir, { recursive: true });
+    }
     fs.writeFileSync(temporaryPath, JSON.stringify(localDb, null, 2), 'utf-8');
-    fs.renameSync(temporaryPath, LOCAL_DB_PATH);
+    fs.renameSync(temporaryPath, dbPath);
     return true;
   } catch (err) {
     try {
@@ -171,7 +385,7 @@ function saveLocalDb(): boolean {
     } catch {
       // Preserve the original persistence error.
     }
-    console.error('[DB] Failed to persist local JSON database:', err);
+    console.error('[DB] Failed to persist local JSON database:', err instanceof Error ? err.message : 'unknown');
     return false;
   }
 }
@@ -181,12 +395,16 @@ export interface SaveSessionOptions {
   shouldCommit?: () => boolean;
   /** Optional explicit monotonic write version (otherwise allocated automatically per session). */
   writeVersion?: number;
+  /** Optional lifecycle epoch captured when the session work began; stale epochs are rejected. */
+  expectedLifecycleEpoch?: number;
 }
 
 export type SaveSessionFailureReason =
   | 'stale_before_write'
   | 'stale_before_retry'
   | 'stale_after_query'
+  | 'stale_lifecycle_epoch'
+  | 'deleting'
   | 'superseded_by_newer_version'
   | 'not_found'
   | 'db_error';
@@ -209,10 +427,24 @@ class StaleWriteAbortError extends Error {
   }
 }
 
-// Per-session write/delete serialization queue and monotonic write version tracker
+// Per-session write/delete serialization queue, monotonic write version tracker, and lifecycle epochs
 const sessionWriteQueues = new Map<string, Promise<void>>();
 const sessionWriteVersions = new Map<string, number>();
 const sessionLifecycleEpochs = new Map<string, number>();
+const sessionDeleting = new Set<string>();
+
+export function getSessionLifecycleEpoch(sessionId: string): number {
+  return sessionLifecycleEpochs.get(sessionId) ?? 0;
+}
+
+export function isSessionDeleting(sessionId: string): boolean {
+  return sessionDeleting.has(sessionId);
+}
+
+function isLifecycleStale(sessionId: string, expectedLifecycleEpoch?: number): boolean {
+  if (expectedLifecycleEpoch === undefined) return false;
+  return expectedLifecycleEpoch !== getSessionLifecycleEpoch(sessionId);
+}
 
 function recordObservedWriteVersion(sessionId: string, rawVersion: unknown): void {
   const version = Number(rawVersion);
@@ -274,96 +506,130 @@ async function withRetry<T>(
 }
 
 export async function initDb() {
-  if (!pgPool && localDbLoadError) {
-    throw new Error('Local JSON database could not be loaded. Refusing to start with empty data.');
+  cachedReadiness = null;
+
+  if (!pgPool) {
+    if (!loadLocalDbFromDisk()) {
+      dbBackend = 'unavailable';
+      dbInitError = 'Local JSON database failed validation.';
+      throw new Error('Local JSON database could not be loaded. Refusing to start with empty data.');
+    }
+    dbBackend = 'local';
+    dbFallbackActive = false;
+    dbInitError = null;
+    return;
   }
 
-  if (pgPool) {
+  try {
+    const client = await pgPool.connect();
+    console.log('[DB] Connecting to Postgres successfully. Verifying database tables schema...');
     try {
-      const client = await pgPool.connect();
-      console.log('[DB] Connecting to Postgres successfully. Verifying database tables schema...');
-      try {
-        await client.query(`
-          CREATE TABLE IF NOT EXISTS users (
-            id VARCHAR PRIMARY KEY,
-            username VARCHAR UNIQUE NOT NULL,
-            email VARCHAR UNIQUE NOT NULL,
-            password_hash VARCHAR NOT NULL,
-            is_admin BOOLEAN NOT NULL DEFAULT FALSE,
-            created_at BIGINT NOT NULL
-          );
-        `);
-        await client.query(`
-          ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT FALSE;
-        `);
-        await client.query(`
-          CREATE TABLE IF NOT EXISTS auth_sessions (
-            token_hash VARCHAR PRIMARY KEY,
-            user_id VARCHAR NOT NULL,
-            csrf_token VARCHAR NOT NULL,
-            expires_at BIGINT NOT NULL,
-            created_at BIGINT NOT NULL
-          );
-        `);
-        await client.query(`
-          CREATE INDEX IF NOT EXISTS idx_auth_sessions_user_id ON auth_sessions (user_id);
-        `);
-        await client.query(`
-          CREATE TABLE IF NOT EXISTS bot_sessions (
-            id VARCHAR PRIMARY KEY,
-            owner_id VARCHAR NOT NULL,
-            name VARCHAR NOT NULL,
-            status VARCHAR NOT NULL,
-            payload TEXT NOT NULL,
-            created_at BIGINT NOT NULL,
-            write_version BIGINT NOT NULL DEFAULT 0
-          );
-        `);
-        await client.query(`
-          ALTER TABLE bot_sessions ADD COLUMN IF NOT EXISTS write_version BIGINT NOT NULL DEFAULT 0;
-        `);
-        await client.query(`
-          CREATE TABLE IF NOT EXISTS baileys_creds (
-            session_id VARCHAR PRIMARY KEY,
-            data TEXT NOT NULL
-          );
-        `);
-        await client.query(`
-          CREATE TABLE IF NOT EXISTS baileys_keys (
-            session_id VARCHAR NOT NULL,
-            key_id VARCHAR NOT NULL,
-            val TEXT NOT NULL,
-            PRIMARY KEY (session_id, key_id)
-          );
-        `);
-        await client.query(`
-          CREATE TABLE IF NOT EXISTS bot_logs (
-            id VARCHAR PRIMARY KEY,
-            session_id VARCHAR NOT NULL,
-            level VARCHAR NOT NULL,
-            message TEXT NOT NULL,
-            timestamp BIGINT NOT NULL
-          );
-        `);
-        console.log('[DB] Postgres database tables validated and synchronized.');
-      } finally {
-        client.release();
-      }
-    } catch (err) {
-      console.error('[DB] Failed to connect or initialize Postgres tables. Falling back to local file!', err);
-      const failedPool = pgPool;
-      pgPool = null;
-      if (failedPool) {
-        await failedPool.end().catch(poolError => {
-          console.warn('[DB] Failed to close unavailable Postgres pool:', poolError);
-        });
-      }
-
-      if (!loadLocalDbFromDisk()) {
-        throw new Error('Postgres is unavailable and the local JSON database could not be loaded. Refusing to start with empty data.');
-      }
-      console.warn('[DB] Postgres unavailable; using the loaded local JSON database fallback.');
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS users (
+          id VARCHAR PRIMARY KEY,
+          username VARCHAR UNIQUE NOT NULL,
+          email VARCHAR UNIQUE NOT NULL,
+          password_hash VARCHAR NOT NULL,
+          is_admin BOOLEAN NOT NULL DEFAULT FALSE,
+          created_at BIGINT NOT NULL
+        );
+      `);
+      await client.query(`
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT FALSE;
+      `);
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS auth_sessions (
+          token_hash VARCHAR PRIMARY KEY,
+          user_id VARCHAR NOT NULL,
+          csrf_token VARCHAR NOT NULL,
+          expires_at BIGINT NOT NULL,
+          created_at BIGINT NOT NULL
+        );
+      `);
+      await client.query(`
+        CREATE INDEX IF NOT EXISTS idx_auth_sessions_user_id ON auth_sessions (user_id);
+      `);
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS bot_sessions (
+          id VARCHAR PRIMARY KEY,
+          owner_id VARCHAR NOT NULL,
+          name VARCHAR NOT NULL,
+          status VARCHAR NOT NULL,
+          payload TEXT NOT NULL,
+          created_at BIGINT NOT NULL,
+          write_version BIGINT NOT NULL DEFAULT 0
+        );
+      `);
+      await client.query(`
+        ALTER TABLE bot_sessions ADD COLUMN IF NOT EXISTS write_version BIGINT NOT NULL DEFAULT 0;
+      `);
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS baileys_creds (
+          session_id VARCHAR PRIMARY KEY,
+          data TEXT NOT NULL
+        );
+      `);
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS baileys_keys (
+          session_id VARCHAR NOT NULL,
+          key_id VARCHAR NOT NULL,
+          val TEXT NOT NULL,
+          PRIMARY KEY (session_id, key_id)
+        );
+      `);
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS bot_logs (
+          id VARCHAR PRIMARY KEY,
+          session_id VARCHAR NOT NULL,
+          level VARCHAR NOT NULL,
+          message TEXT NOT NULL,
+          timestamp BIGINT NOT NULL
+        );
+      `);
+      console.log('[DB] Postgres database tables validated and synchronized.');
+    } finally {
+      client.release();
     }
+    dbBackend = 'postgres';
+    dbFallbackActive = false;
+    dbInitError = null;
+  } catch (err) {
+    const isProd = process.env.NODE_ENV === 'production';
+    const allowExplicitDevFallback = !isProd && process.env.ALLOW_LOCAL_DB_FALLBACK === 'true';
+    const failedPool = pgPool;
+
+    if (!allowExplicitDevFallback) {
+      dbBackend = 'unavailable';
+      dbFallbackActive = false;
+      dbInitError = 'Configured PostgreSQL database is unavailable.';
+      console.error(
+        '[DB] Configured PostgreSQL database failed to initialize. Refusing silent fallback to local JSON to prevent stale/split-brain data.',
+        err instanceof Error ? err.message : 'unknown'
+      );
+      if (failedPool) {
+        await failedPool.end().catch(() => {});
+      }
+      pgPool = null;
+      throw new Error('Configured PostgreSQL database is unavailable.');
+    }
+
+    console.warn(
+      '[DB] PostgreSQL unavailable in non-production with ALLOW_LOCAL_DB_FALLBACK=true; attempting local JSON fallback.',
+      err instanceof Error ? err.message : 'unknown'
+    );
+    pgPool = null;
+    if (failedPool) {
+      await failedPool.end().catch(() => {});
+    }
+
+    if (!loadLocalDbFromDisk()) {
+      dbBackend = 'unavailable';
+      dbInitError = 'PostgreSQL is unavailable and local JSON fallback failed validation.';
+      throw new Error('Postgres is unavailable and the local JSON database could not be loaded. Refusing to start with empty data.');
+    }
+    dbBackend = 'local';
+    dbFallbackActive = true;
+    dbInitError = null;
   }
 }
 
@@ -380,6 +646,12 @@ function mapDbUser(u: any): DbUserRecord {
     is_admin: Boolean(u.is_admin),
     created_at: Number(u.created_at)
   };
+}
+
+function assertLocalDbReadable(operation: string): void {
+  if (dbBackend !== 'local' || localDbLoadError) {
+    throw new DatabaseReadError(operation);
+  }
 }
 
 export async function getUser(usernameOrEmail: string): Promise<DbUserRecord | null> {
@@ -402,6 +674,7 @@ export async function getUser(usernameOrEmail: string): Promise<DbUserRecord | n
       throw new DatabaseReadError('getUser');
     }
   } else {
+    assertLocalDbReadable('getUser');
     const found = localDb.users.find(
       u => u.username.toLowerCase() === normalized || u.email.toLowerCase() === normalized
     );
@@ -425,6 +698,7 @@ export async function getUserById(userId: string): Promise<DbUserRecord | null> 
       throw new DatabaseReadError('getUserById');
     }
   } else {
+    assertLocalDbReadable('getUserById');
     const found = localDb.users.find(u => u.id === userId);
     return found ? mapDbUser(found) : null;
   }
@@ -575,6 +849,7 @@ export async function getAuthSession(tokenHash: string): Promise<AuthSessionReco
       throw new DatabaseReadError('getAuthSession');
     }
   } else {
+    assertLocalDbReadable('getAuthSession');
     return localDb.auth_sessions[tokenHash] || null;
   }
 }
@@ -633,6 +908,7 @@ export async function getSessions(ownerId: string): Promise<BotSession[]> {
       throw new DatabaseReadError('getSessions');
     }
   } else {
+    assertLocalDbReadable('getSessions');
     return Object.values(localDb.bot_sessions).filter(s => s.ownerId === ownerId);
   }
 }
@@ -650,6 +926,7 @@ export async function getAllSessions(): Promise<BotSession[]> {
       throw new DatabaseReadError('getAllSessions');
     }
   } else {
+    assertLocalDbReadable('getAllSessions');
     return Object.values(localDb.bot_sessions);
   }
 }
@@ -667,6 +944,7 @@ export async function getAllActiveSessions(): Promise<BotSession[]> {
       throw new DatabaseReadError('getAllActiveSessions');
     }
   } else {
+    assertLocalDbReadable('getAllActiveSessions');
     return Object.values(localDb.bot_sessions).filter(s => s.status === 'Connected' || s.status === 'Connecting');
   }
 }
@@ -689,6 +967,7 @@ async function getSessionUnlocked(sessionId: string): Promise<BotSession | null>
       throw new DatabaseReadError('getSession');
     }
   } else {
+    assertLocalDbReadable('getSession');
     return localDb.bot_sessions[sessionId] || null;
   }
 }
@@ -723,6 +1002,26 @@ async function saveSessionUnlocked(
   options?: SaveSessionOptions
 ): Promise<SaveSessionResult> {
   const shouldCommit = options?.shouldCommit;
+
+  if (sessionDeleting.has(session.id)) {
+    return {
+      ok: false,
+      skipped: true,
+      stale: true,
+      committed: false,
+      reason: 'deleting'
+    };
+  }
+
+  if (isLifecycleStale(session.id, options?.expectedLifecycleEpoch)) {
+    return {
+      ok: false,
+      skipped: true,
+      stale: true,
+      committed: false,
+      reason: 'stale_lifecycle_epoch'
+    };
+  }
 
   if (shouldCommit && !shouldCommit()) {
     return {
@@ -872,6 +1171,12 @@ export async function saveSession(
   session: BotSession,
   options?: SaveSessionOptions
 ): Promise<SaveSessionResult> {
+  if (sessionDeleting.has(session.id)) {
+    return { ok: false, skipped: true, stale: true, committed: false, reason: 'deleting' };
+  }
+  if (isLifecycleStale(session.id, options?.expectedLifecycleEpoch)) {
+    return { ok: false, skipped: true, stale: true, committed: false, reason: 'stale_lifecycle_epoch' };
+  }
   if (options?.shouldCommit && !options.shouldCommit()) {
     return {
       ok: false,
@@ -885,11 +1190,105 @@ export async function saveSession(
   return withSessionWriteLock(session.id, () => saveSessionUnlocked(session, options));
 }
 
+/**
+ * Creates a brand-new bot session atomically and purges any stale orphaned
+ * Baileys credentials, Signal keys, or logs that may have existed under the
+ * same session ID, preventing credential reuse after delete+recreate.
+ */
+export async function createSessionClean(session: BotSession): Promise<SaveSessionResult> {
+  return withSessionWriteLock(session.id, async () => {
+    if (sessionDeleting.has(session.id)) {
+      return { ok: false, skipped: true, stale: true, committed: false, reason: 'deleting' };
+    }
+
+    const writeVersion = peekWriteVersion(session.id);
+    if (pgPool) {
+      const client = await pgPool.connect();
+      try {
+        await client.query('BEGIN');
+        const existing = await client.query('SELECT id FROM bot_sessions WHERE id = $1 FOR UPDATE', [session.id]);
+        if (existing.rows.length > 0) {
+          await client.query('ROLLBACK');
+          return { ok: false, skipped: true, stale: false, committed: false, reason: 'superseded_by_newer_version' };
+        }
+        await client.query('DELETE FROM bot_logs WHERE session_id = $1', [session.id]);
+        await client.query('DELETE FROM baileys_keys WHERE session_id = $1', [session.id]);
+        await client.query('DELETE FROM baileys_creds WHERE session_id = $1', [session.id]);
+        await client.query(
+          `INSERT INTO bot_sessions (id, owner_id, name, status, payload, created_at, write_version)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [
+            session.id,
+            session.ownerId,
+            session.name,
+            session.status,
+            JSON.stringify(session),
+            session.createdAt || Date.now(),
+            writeVersion
+          ]
+        );
+        await client.query('COMMIT');
+        recordObservedWriteVersion(session.id, writeVersion);
+        sessionLifecycleEpochs.set(session.id, (sessionLifecycleEpochs.get(session.id) ?? 0) + 1);
+        return { ok: true, skipped: false, stale: false, committed: true, rowCount: 1, writeVersion };
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        console.error('[DB] createSessionClean failed:', err instanceof Error ? err.message : 'unknown');
+        return { ok: false, skipped: false, stale: false, committed: false, writeVersion, reason: 'db_error', error: err };
+      } finally {
+        client.release();
+      }
+    }
+
+    if (localDb.bot_sessions[session.id]) {
+      return { ok: false, skipped: true, stale: false, committed: false, reason: 'superseded_by_newer_version' };
+    }
+
+    const prevCreds = localDb.baileys_creds[session.id];
+    const hasPrevCreds = Object.prototype.hasOwnProperty.call(localDb.baileys_creds, session.id);
+    const prevKeys = localDb.baileys_keys[session.id];
+    const hasPrevKeys = Object.prototype.hasOwnProperty.call(localDb.baileys_keys, session.id);
+    const prevLogs = localDb.bot_logs[session.id];
+    const hasPrevLogs = Object.prototype.hasOwnProperty.call(localDb.bot_logs, session.id);
+
+    delete localDb.baileys_creds[session.id];
+    delete localDb.baileys_keys[session.id];
+    delete localDb.bot_logs[session.id];
+    localDb.bot_sessions[session.id] = { ...session };
+
+    if (!saveLocalDb()) {
+      delete localDb.bot_sessions[session.id];
+      if (hasPrevCreds) localDb.baileys_creds[session.id] = prevCreds;
+      if (hasPrevKeys) localDb.baileys_keys[session.id] = prevKeys;
+      if (hasPrevLogs) localDb.bot_logs[session.id] = prevLogs;
+      return {
+        ok: false,
+        skipped: false,
+        stale: false,
+        committed: false,
+        writeVersion,
+        reason: 'db_error',
+        error: new Error('Failed to persist local JSON database')
+      };
+    }
+
+    recordObservedWriteVersion(session.id, writeVersion);
+    sessionLifecycleEpochs.set(session.id, (sessionLifecycleEpochs.get(session.id) ?? 0) + 1);
+    return { ok: true, skipped: false, stale: false, committed: true, rowCount: 1, writeVersion };
+  });
+}
+
 export async function updateSessionFields(
   sessionId: string,
   fields: Partial<BotSession>,
   options?: SaveSessionOptions
 ): Promise<SaveSessionResult> {
+  if (sessionDeleting.has(sessionId)) {
+    return { ok: false, skipped: true, stale: true, committed: false, reason: 'deleting' };
+  }
+  if (isLifecycleStale(sessionId, options?.expectedLifecycleEpoch)) {
+    return { ok: false, skipped: true, stale: true, committed: false, reason: 'stale_lifecycle_epoch' };
+  }
   if (options?.shouldCommit && !options.shouldCommit()) {
     return {
       ok: false,
@@ -901,6 +1300,12 @@ export async function updateSessionFields(
   }
 
   return withSessionWriteLock(sessionId, async () => {
+    if (sessionDeleting.has(sessionId)) {
+      return { ok: false, skipped: true, stale: true, committed: false, reason: 'deleting' };
+    }
+    if (isLifecycleStale(sessionId, options?.expectedLifecycleEpoch)) {
+      return { ok: false, skipped: true, stale: true, committed: false, reason: 'stale_lifecycle_epoch' };
+    }
     if (options?.shouldCommit && !options.shouldCommit()) {
       return {
         ok: false,
@@ -927,28 +1332,68 @@ export async function updateSessionFields(
   });
 }
 
+/**
+ * Permanently and atomically removes a bot session along with all associated
+ * Baileys credentials, Signal keys, and session logs.
+ */
 export async function deleteSession(sessionId: string): Promise<boolean> {
-  return withSessionWriteLock(sessionId, async () => {
-    const nextEpoch = (sessionLifecycleEpochs.get(sessionId) ?? 0) + 1;
-    sessionLifecycleEpochs.set(sessionId, nextEpoch);
-    if (pgPool) {
-      try {
-        await withRetry(() => pgPool!.query('DELETE FROM bot_sessions WHERE id = $1', [sessionId]), 'deleteSession');
-        return true;
-      } catch (err) {
-        console.error('[DB] deleteSession failed:', err);
-        return false;
+  sessionDeleting.add(sessionId);
+  try {
+    return await withSessionWriteLock(sessionId, async () => {
+      const hasPrevEpoch = sessionLifecycleEpochs.has(sessionId);
+      const prevEpoch = sessionLifecycleEpochs.get(sessionId) ?? 0;
+      const nextEpoch = prevEpoch + 1;
+      sessionLifecycleEpochs.set(sessionId, nextEpoch);
+
+      if (pgPool) {
+        const client = await pgPool.connect();
+        try {
+          await client.query('BEGIN');
+          await client.query('DELETE FROM bot_logs WHERE session_id = $1', [sessionId]);
+          await client.query('DELETE FROM baileys_keys WHERE session_id = $1', [sessionId]);
+          await client.query('DELETE FROM baileys_creds WHERE session_id = $1', [sessionId]);
+          await client.query('DELETE FROM bot_sessions WHERE id = $1', [sessionId]);
+          await client.query('COMMIT');
+          return true;
+        } catch (err) {
+          await client.query('ROLLBACK').catch(() => {});
+          if (hasPrevEpoch) sessionLifecycleEpochs.set(sessionId, prevEpoch);
+          else sessionLifecycleEpochs.delete(sessionId);
+          console.error('[DB] deleteSession transaction failed and rolled back:', err instanceof Error ? err.message : 'unknown');
+          return false;
+        } finally {
+          client.release();
+        }
       }
-    } else {
-      const previous = localDb.bot_sessions[sessionId];
+
+      const hasSession = Object.prototype.hasOwnProperty.call(localDb.bot_sessions, sessionId);
+      const prevSession = localDb.bot_sessions[sessionId];
+      const hasCreds = Object.prototype.hasOwnProperty.call(localDb.baileys_creds, sessionId);
+      const prevCreds = localDb.baileys_creds[sessionId];
+      const hasKeys = Object.prototype.hasOwnProperty.call(localDb.baileys_keys, sessionId);
+      const prevKeys = localDb.baileys_keys[sessionId];
+      const hasLogs = Object.prototype.hasOwnProperty.call(localDb.bot_logs, sessionId);
+      const prevLogs = localDb.bot_logs[sessionId];
+
       delete localDb.bot_sessions[sessionId];
+      delete localDb.baileys_creds[sessionId];
+      delete localDb.baileys_keys[sessionId];
+      delete localDb.bot_logs[sessionId];
+
       if (!saveLocalDb()) {
-        if (previous !== undefined) localDb.bot_sessions[sessionId] = previous;
+        if (hasSession) localDb.bot_sessions[sessionId] = prevSession;
+        if (hasCreds) localDb.baileys_creds[sessionId] = prevCreds;
+        if (hasKeys) localDb.baileys_keys[sessionId] = prevKeys;
+        if (hasLogs) localDb.bot_logs[sessionId] = prevLogs;
+        if (hasPrevEpoch) sessionLifecycleEpochs.set(sessionId, prevEpoch);
+        else sessionLifecycleEpochs.delete(sessionId);
         return false;
       }
       return true;
-    }
-  });
+    });
+  } finally {
+    sessionDeleting.delete(sessionId);
+  }
 }
 
 // ============================================
@@ -969,49 +1414,65 @@ export async function getBaileysCreds(sessionId: string): Promise<any | null> {
       throw err;
     }
   }
+  assertLocalDbReadable('getBaileysCreds');
   return localDb.baileys_creds[sessionId] ?? null;
 }
 
-export async function saveBaileysCreds(sessionId: string, data: any): Promise<void> {
-  if (pgPool) {
-    await withRetry(
-      () => pgPool!.query(
-        `INSERT INTO baileys_creds (session_id, data) VALUES ($1, $2)
-         ON CONFLICT (session_id) DO UPDATE SET data = $2`,
-        [sessionId, JSON.stringify(data)]
-      ),
-      'saveBaileysCreds'
-    );
-    return;
-  }
+export async function saveBaileysCreds(
+  sessionId: string,
+  data: any,
+  expectedLifecycleEpoch?: number
+): Promise<void> {
+  return withSessionWriteLock(sessionId, async () => {
+    if (sessionDeleting.has(sessionId) || isLifecycleStale(sessionId, expectedLifecycleEpoch)) {
+      return;
+    }
+    if (pgPool) {
+      await withRetry(
+        () => pgPool!.query(
+          `INSERT INTO baileys_creds (session_id, data) VALUES ($1, $2)
+           ON CONFLICT (session_id) DO UPDATE SET data = $2`,
+          [sessionId, JSON.stringify(data)]
+        ),
+        'saveBaileysCreds',
+        3,
+        () => !sessionDeleting.has(sessionId) && !isLifecycleStale(sessionId, expectedLifecycleEpoch)
+      );
+      return;
+    }
 
-  const hadPrevious = Object.prototype.hasOwnProperty.call(localDb.baileys_creds, sessionId);
-  const previous = localDb.baileys_creds[sessionId];
-  localDb.baileys_creds[sessionId] = data;
-  if (!saveLocalDb()) {
-    if (hadPrevious) localDb.baileys_creds[sessionId] = previous;
-    else delete localDb.baileys_creds[sessionId];
-    throw new Error('Failed to persist local Baileys credentials');
-  }
+    const hadPrevious = Object.prototype.hasOwnProperty.call(localDb.baileys_creds, sessionId);
+    const previous = localDb.baileys_creds[sessionId];
+    localDb.baileys_creds[sessionId] = data;
+    if (!saveLocalDb()) {
+      if (hadPrevious) localDb.baileys_creds[sessionId] = previous;
+      else delete localDb.baileys_creds[sessionId];
+      throw new Error('Failed to persist local Baileys credentials');
+    }
+  });
 }
 
 export async function deleteBaileysCreds(sessionId: string): Promise<void> {
-  if (pgPool) {
-    try {
-      await withRetry(() => pgPool!.query('DELETE FROM baileys_creds WHERE session_id = $1', [sessionId]), 'deleteBaileysCreds');
-      return;
-    } catch (err) {
-      console.error('[DB] deleteBaileysCreds failed:', err);
-      throw err;
+  return withSessionWriteLock(sessionId, async () => {
+    if (pgPool) {
+      try {
+        await withRetry(() => pgPool!.query('DELETE FROM baileys_creds WHERE session_id = $1', [sessionId]), 'deleteBaileysCreds');
+        return;
+      } catch (err) {
+        console.error('[DB] deleteBaileysCreds failed:', err);
+        throw err;
+      }
     }
-  }
 
-  const previous = localDb.baileys_creds[sessionId];
-  delete localDb.baileys_creds[sessionId];
-  if (!saveLocalDb()) {
-    if (previous !== undefined) localDb.baileys_creds[sessionId] = previous;
-    throw new Error('Failed to persist local Baileys credential deletion');
-  }
+    const hadPrevious = Object.prototype.hasOwnProperty.call(localDb.baileys_creds, sessionId);
+    if (!hadPrevious) return;
+    const previous = localDb.baileys_creds[sessionId];
+    delete localDb.baileys_creds[sessionId];
+    if (!saveLocalDb()) {
+      localDb.baileys_creds[sessionId] = previous;
+      throw new Error('Failed to persist local Baileys credential deletion');
+    }
+  });
 }
 
 export async function getBaileysKey(sessionId: string, keyId: string): Promise<any | null> {
@@ -1032,64 +1493,87 @@ export async function getBaileysKey(sessionId: string, keyId: string): Promise<a
     }
   }
 
+  assertLocalDbReadable('getBaileysKey');
   const sessKeys = localDb.baileys_keys[sessionId];
   return sessKeys ? (sessKeys[keyId] ?? null) : null;
 }
 
-export async function saveBaileysKey(sessionId: string, keyId: string, val: any): Promise<void> {
-  if (pgPool) {
-    try {
-      await withRetry(
-        () => pgPool!.query(
-          `INSERT INTO baileys_keys (session_id, key_id, val) VALUES ($1, $2, $3)
-           ON CONFLICT (session_id, key_id) DO UPDATE SET val = $3`,
-          [sessionId, keyId, JSON.stringify(val)]
-        ),
-        'saveBaileysKey'
-      );
+export async function saveBaileysKey(
+  sessionId: string,
+  keyId: string,
+  val: any,
+  expectedLifecycleEpoch?: number
+): Promise<void> {
+  return withSessionWriteLock(sessionId, async () => {
+    if (sessionDeleting.has(sessionId) || isLifecycleStale(sessionId, expectedLifecycleEpoch)) {
       return;
-    } catch (err) {
-      console.error(`[DB] saveBaileysKey failed for ${sessionId}/${keyId}:`, err);
-      throw err;
     }
-  }
+    if (pgPool) {
+      try {
+        await withRetry(
+          () => pgPool!.query(
+            `INSERT INTO baileys_keys (session_id, key_id, val) VALUES ($1, $2, $3)
+             ON CONFLICT (session_id, key_id) DO UPDATE SET val = $3`,
+            [sessionId, keyId, JSON.stringify(val)]
+          ),
+          'saveBaileysKey',
+          3,
+          () => !sessionDeleting.has(sessionId) && !isLifecycleStale(sessionId, expectedLifecycleEpoch)
+        );
+        return;
+      } catch (err) {
+        if (err instanceof StaleWriteAbortError) return;
+        console.error(`[DB] saveBaileysKey failed for ${sessionId}/${keyId}:`, err);
+        throw err;
+      }
+    }
 
-  const hadSession = Object.prototype.hasOwnProperty.call(localDb.baileys_keys, sessionId);
-  if (!hadSession) localDb.baileys_keys[sessionId] = {};
-  const hadKey = Object.prototype.hasOwnProperty.call(localDb.baileys_keys[sessionId], keyId);
-  const previous = localDb.baileys_keys[sessionId][keyId];
-  localDb.baileys_keys[sessionId][keyId] = val;
-  if (!saveLocalDb()) {
-    if (hadKey) localDb.baileys_keys[sessionId][keyId] = previous;
-    else delete localDb.baileys_keys[sessionId][keyId];
-    if (!hadSession && Object.keys(localDb.baileys_keys[sessionId]).length === 0) delete localDb.baileys_keys[sessionId];
-    throw new Error('Failed to persist local Baileys key');
-  }
+    const hadSession = Object.prototype.hasOwnProperty.call(localDb.baileys_keys, sessionId);
+    if (!hadSession) localDb.baileys_keys[sessionId] = {};
+    const hadKey = Object.prototype.hasOwnProperty.call(localDb.baileys_keys[sessionId], keyId);
+    const previous = localDb.baileys_keys[sessionId][keyId];
+    localDb.baileys_keys[sessionId][keyId] = val;
+    if (!saveLocalDb()) {
+      if (hadKey) localDb.baileys_keys[sessionId][keyId] = previous;
+      else delete localDb.baileys_keys[sessionId][keyId];
+      if (!hadSession && Object.keys(localDb.baileys_keys[sessionId]).length === 0) delete localDb.baileys_keys[sessionId];
+      throw new Error('Failed to persist local Baileys key');
+    }
+  });
 }
 
-export async function deleteBaileysKey(sessionId: string, keyId: string): Promise<void> {
-  if (pgPool) {
-    try {
-      await withRetry(
-        () => pgPool!.query('DELETE FROM baileys_keys WHERE session_id = $1 AND key_id = $2', [sessionId, keyId]),
-        'deleteBaileysKey'
-      );
+export async function deleteBaileysKey(
+  sessionId: string,
+  keyId: string,
+  expectedLifecycleEpoch?: number
+): Promise<void> {
+  return withSessionWriteLock(sessionId, async () => {
+    if (sessionDeleting.has(sessionId) || isLifecycleStale(sessionId, expectedLifecycleEpoch)) {
       return;
-    } catch (err) {
-      console.error(`[DB] deleteBaileysKey failed for ${sessionId}/${keyId}:`, err);
-      throw err;
     }
-  }
+    if (pgPool) {
+      try {
+        await withRetry(
+          () => pgPool!.query('DELETE FROM baileys_keys WHERE session_id = $1 AND key_id = $2', [sessionId, keyId]),
+          'deleteBaileysKey'
+        );
+        return;
+      } catch (err) {
+        console.error(`[DB] deleteBaileysKey failed for ${sessionId}/${keyId}:`, err);
+        throw err;
+      }
+    }
 
-  const keys = localDb.baileys_keys[sessionId];
-  if (keys && Object.prototype.hasOwnProperty.call(keys, keyId)) {
-    const previous = keys[keyId];
-    delete keys[keyId];
-    if (!saveLocalDb()) {
-      keys[keyId] = previous;
-      throw new Error('Failed to persist local Baileys key deletion');
+    const keys = localDb.baileys_keys[sessionId];
+    if (keys && Object.prototype.hasOwnProperty.call(keys, keyId)) {
+      const previous = keys[keyId];
+      delete keys[keyId];
+      if (!saveLocalDb()) {
+        keys[keyId] = previous;
+        throw new Error('Failed to persist local Baileys key deletion');
+      }
     }
-  }
+  });
 }
 
 export async function clearBaileysKeys(sessionId: string): Promise<void> {
@@ -1136,33 +1620,45 @@ export async function getLogs(sessionId: string, limitAmount = 50): Promise<LogE
       throw new DatabaseReadError('getLogs');
     }
   } else {
+    assertLocalDbReadable('getLogs');
     const list = localDb.bot_logs[sessionId] || [];
     return list.slice(-limitAmount);
   }
 }
 
-export async function addLog(sessionId: string, entry: LogEntry): Promise<void> {
-  if (pgPool) {
-    await withRetry(
-      () => pgPool!.query(
-        'INSERT INTO bot_logs (id, session_id, level, message, timestamp) VALUES ($1, $2, $3, $4, $5)',
-        [entry.id, sessionId, entry.level, entry.message, entry.timestamp]
-      ),
-      'addLog'
-    );
-    return;
-  }
+export async function addLog(
+  sessionId: string,
+  entry: LogEntry,
+  expectedLifecycleEpoch?: number
+): Promise<void> {
+  return withSessionWriteLock(sessionId, async () => {
+    if (sessionDeleting.has(sessionId) || isLifecycleStale(sessionId, expectedLifecycleEpoch)) {
+      return;
+    }
+    if (pgPool) {
+      await withRetry(
+        () => pgPool!.query(
+          'INSERT INTO bot_logs (id, session_id, level, message, timestamp) VALUES ($1, $2, $3, $4, $5)',
+          [entry.id, sessionId, entry.level, entry.message, entry.timestamp]
+        ),
+        'addLog',
+        3,
+        () => !sessionDeleting.has(sessionId) && !isLifecycleStale(sessionId, expectedLifecycleEpoch)
+      );
+      return;
+    }
 
-  const previous = localDb.bot_logs[sessionId] ? [...localDb.bot_logs[sessionId]] : undefined;
-  if (!localDb.bot_logs[sessionId]) localDb.bot_logs[sessionId] = [];
-  const list = localDb.bot_logs[sessionId];
-  list.push(entry);
-  if (list.length > 100) localDb.bot_logs[sessionId] = list.slice(-100);
-  if (!saveLocalDb()) {
-    if (previous) localDb.bot_logs[sessionId] = previous;
-    else delete localDb.bot_logs[sessionId];
-    throw new Error('Failed to persist local bot log');
-  }
+    const previous = localDb.bot_logs[sessionId] ? [...localDb.bot_logs[sessionId]] : undefined;
+    if (!localDb.bot_logs[sessionId]) localDb.bot_logs[sessionId] = [];
+    const list = localDb.bot_logs[sessionId];
+    list.push(entry);
+    if (list.length > 100) localDb.bot_logs[sessionId] = list.slice(-100);
+    if (!saveLocalDb()) {
+      if (previous) localDb.bot_logs[sessionId] = previous;
+      else delete localDb.bot_logs[sessionId];
+      throw new Error('Failed to persist local bot log');
+    }
+  });
 }
 
 export async function clearLogs(sessionId: string): Promise<void> {

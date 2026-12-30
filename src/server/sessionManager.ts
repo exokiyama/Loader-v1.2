@@ -31,7 +31,9 @@ import {
   clearBaileysKeys,
   addLog as dbAddLog,
   getLogs as dbGetLogs,
-  getAllActiveSessions
+  getAllActiveSessions,
+  getSessionLifecycleEpoch,
+  isSessionDeleting
 } from './db.js';
 import {
   CUSTOM_PAIRING_CODE,
@@ -63,7 +65,7 @@ const getDoc = async (docRef: any) => {
   return { exists: () => false, data: () => null };
 };
 
-const updateDoc = async (docRef: any, fields: any) => {
+const updateDoc = async (docRef: any, fields: any, expectedLifecycleEpoch?: number) => {
   if (docRef.col === 'sessions') {
     const resolvedFields: any = {};
     for (const key in fields) {
@@ -81,18 +83,18 @@ const updateDoc = async (docRef: any, fields: any) => {
         resolvedFields[key] = fields[key];
       }
     }
-    const res = await updateSessionFields(docRef.id, resolvedFields);
+    const res = await updateSessionFields(docRef.id, resolvedFields, { expectedLifecycleEpoch });
     if (res.ok) {
       SessionManager.invalidateSessionCache(docRef.id);
     }
   }
 };
 
-const addDoc = async (colRef: any, data: any) => {
+const addDoc = async (colRef: any, data: any, expectedLifecycleEpoch?: number) => {
   const parts = colRef.col.split('_');
   if (parts[0] === 'sessions' && parts[2] === 'logs') {
     const sessionId = parts[1];
-    await dbAddLog(sessionId, data);
+    await dbAddLog(sessionId, data, expectedLifecycleEpoch);
   }
 };
 import { BotSession, LogEntry, LeakImage } from '../types.js';
@@ -270,14 +272,14 @@ function serializeAuthObject(obj: any): any {
 }
 
 // Custom Database-backed Auth State
-async function useDatabaseAuthState(sessionId: string) {
+async function useDatabaseAuthState(sessionId: string, lifecycleEpoch: number) {
   let creds: AuthenticationCreds;
   const rawData = await getBaileysCreds(sessionId);
   if (rawData) {
     creds = reviveAuthObject(rawData);
   } else {
     creds = initAuthCreds();
-    await saveBaileysCreds(sessionId, serializeAuthObject(creds));
+    await saveBaileysCreds(sessionId, serializeAuthObject(creds), lifecycleEpoch);
   }
 
   const keys = {
@@ -305,9 +307,9 @@ async function useDatabaseAuthState(sessionId: string) {
           const value = data[type][id];
           const keyId = `${type}_${id}`;
           if (value === null) {
-            await deleteBaileysKey(sessionId, keyId);
+            await deleteBaileysKey(sessionId, keyId, lifecycleEpoch);
           } else {
-            await saveBaileysKey(sessionId, keyId, serializeAuthObject(value));
+            await saveBaileysKey(sessionId, keyId, serializeAuthObject(value), lifecycleEpoch);
           }
         }
       }
@@ -317,7 +319,7 @@ async function useDatabaseAuthState(sessionId: string) {
   let credsSaveQueue: Promise<void> = Promise.resolve();
   const saveCreds = () => {
     const snapshot = serializeAuthObject(creds);
-    const write = credsSaveQueue.then(() => saveBaileysCreds(sessionId, snapshot));
+    const write = credsSaveQueue.then(() => saveBaileysCreds(sessionId, snapshot, lifecycleEpoch));
     credsSaveQueue = write.catch(() => {});
     return write;
   };
@@ -344,6 +346,7 @@ export class WhatsAppBotInstance {
 
   private reconnectTimer: NodeJS.Timeout | null = null;
   private connectGeneration = 0;
+  private readonly lifecycleEpoch: number;
   private pendingPairPhone: string | null = null;
   private pairingRequestedForPhone: string | null = null;
   private pairingInFlight: { generation: number; socket: any; phone: string; promise: Promise<string | null> } | null = null;
@@ -402,6 +405,7 @@ export class WhatsAppBotInstance {
 
   constructor(sessionId: string) {
     this.sessionId = sessionId;
+    this.lifecycleEpoch = getSessionLifecycleEpoch(sessionId);
   }
 
   public invalidateConfigCache(): void {
@@ -458,7 +462,10 @@ export class WhatsAppBotInstance {
       delays: fields.delays ? { ...current.delays, ...fields.delays } : current.delays
     });
 
-    const saveResult = await saveSession(merged, { shouldCommit });
+    const saveResult = await saveSession(merged, {
+      shouldCommit,
+      expectedLifecycleEpoch: this.lifecycleEpoch
+    });
     if (!saveResult.ok || saveResult.skipped || saveResult.stale) {
       if (!saveResult.skipped && !saveResult.stale) {
         console.warn(`[Session ${this.sessionId}] Failed to persist config update (${saveResult.reason || 'unknown'}). Cache left unchanged.`);
@@ -492,7 +499,10 @@ export class WhatsAppBotInstance {
     const res = await updateSessionFields(
       this.sessionId,
       { stats: statsSnapshot },
-      { shouldCommit: () => targetGeneration === this.connectGeneration }
+      {
+        shouldCommit: () => targetGeneration === this.connectGeneration,
+        expectedLifecycleEpoch: this.lifecycleEpoch
+      }
     ).catch(() => ({ ok: false, skipped: false, stale: false, committed: false, reason: 'db_error' as const }));
     if (!res.ok && !res.skipped && !res.stale && targetGeneration === this.connectGeneration) {
       this.statsDirty = true;
@@ -704,7 +714,7 @@ export class WhatsAppBotInstance {
         status: 'Connected',
         phoneNumber: botNum,
         errorReason: undefined
-      }, { shouldCommit }).catch(() => {});
+      }, { shouldCommit, expectedLifecycleEpoch: this.lifecycleEpoch }).catch(() => {});
     }
 
     return botNum;
@@ -758,13 +768,16 @@ export class WhatsAppBotInstance {
     // Save to database rolling list
     try {
       const logsColRef = collection(db, 'sessions', this.sessionId, 'logs');
-      await addDoc(logsColRef, log);
+      await addDoc(logsColRef, log, this.lifecycleEpoch);
     } catch (err) {
       console.error(`Failed to write operational log to database:`, err);
     }
   }
 
   public async connect(phoneNumberToPair?: string) {
+    if (SessionManager.isDeleting(this.sessionId) || isSessionDeleting(this.sessionId)) {
+      return;
+    }
     if (this.isConnected) {
       await this.addLog('info', 'Already connected to WhatsApp. Redundant start skipped.');
       return;
@@ -819,7 +832,7 @@ export class WhatsAppBotInstance {
       // Ensure session configuration (including processFromMe default) is loaded before connecting
       await this.getSessionConfig(true);
       await this.addLog('sys', 'Initializing database credentials framework...');
-      const { state, saveCreds } = await useDatabaseAuthState(this.sessionId);
+      const { state, saveCreds } = await useDatabaseAuthState(this.sessionId, this.lifecycleEpoch);
       const version = await getBaileysVersionCached();
 
       if (generation !== this.connectGeneration) {
@@ -1030,13 +1043,19 @@ export class WhatsAppBotInstance {
   }
 
   private scheduleReconnect(delayMs: number): void {
-    if (this.isLoggedOut) return;
+    if (this.isLoggedOut || SessionManager.isDeleting(this.sessionId) || isSessionDeleting(this.sessionId)) return;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
     }
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (!this.isLoggedOut && !this.isConnected && !this.isConnecting) {
+      if (
+        !this.isLoggedOut &&
+        !this.isConnected &&
+        !this.isConnecting &&
+        !SessionManager.isDeleting(this.sessionId) &&
+        !isSessionDeleting(this.sessionId)
+      ) {
         this.connect().catch((err) => {
           console.error(`[Session ${this.sessionId}] Scheduled reconnect failed:`, err?.message || err);
         });
@@ -1505,7 +1524,7 @@ export class WhatsAppBotInstance {
         const result = await updateSessionFields(this.sessionId, {
           tempTexts: [],
           activeLoops
-        }).catch(() => ({
+        }, { expectedLifecycleEpoch: this.lifecycleEpoch }).catch(() => ({
           ok: false,
           skipped: false,
           stale: false,
@@ -2352,7 +2371,7 @@ export class WhatsAppBotInstance {
               mentChats: Array.from(this.mentChats),
               tempChats: []
             }
-          });
+          }, { expectedLifecycleEpoch: this.lifecycleEpoch });
           if (!result.ok || result.skipped || result.stale) {
             await reply('⚠️ Temp loops were stopped, but this session\'s templates could not be cleared. Please retry.');
             break;
@@ -2374,7 +2393,7 @@ export class WhatsAppBotInstance {
           // tempTexts belongs to this session's persisted BotSession record.
           // Clone before editing so a failed write cannot mutate the in-memory config.
           const templates = [...(config.tempTexts || []), content];
-          const result = await updateSessionFields(this.sessionId, { tempTexts: templates });
+          const result = await updateSessionFields(this.sessionId, { tempTexts: templates }, { expectedLifecycleEpoch: this.lifecycleEpoch });
           if (!result.ok || result.skipped || result.stale) {
             await reply('⚠️ Could not save this session template. Please retry.');
             break;
@@ -2437,7 +2456,7 @@ export class WhatsAppBotInstance {
               mentChats: Array.from(this.mentChats),
               tempChats: []
             }
-          });
+          }, { expectedLifecycleEpoch: this.lifecycleEpoch });
           if (!result.ok || result.skipped || result.stale) {
             await reply('⚠️ Temp loops were stopped, but this session\'s templates could not be cleared. Please retry.');
             break;
@@ -2499,7 +2518,7 @@ export class WhatsAppBotInstance {
     this.tempIntervals.clear();
   }
 
-  public shutdown(emitDisconnectedStatus = true) {
+  public shutdown(emitDisconnectedStatus = true, skipPersistence = false) {
     this.connectGeneration++;
     this.isConnected = false;
     this.isConnecting = false;
@@ -2520,7 +2539,11 @@ export class WhatsAppBotInstance {
       clearTimeout(this.statsFlushTimer);
       this.statsFlushTimer = null;
     }
-    this.flushStats().catch(() => {});
+    if (skipPersistence) {
+      this.statsDirty = false;
+    } else {
+      this.flushStats().catch(() => {});
+    }
 
     for (const timer of this.leakIntervals.values()) {
       clearInterval(timer);
@@ -2557,7 +2580,9 @@ export class WhatsAppBotInstance {
     } else {
       this.lastStatus = 'Disconnected';
     }
-    this.addLog('sys', 'Bot session terminated.');
+    if (!skipPersistence) {
+      this.addLog('sys', 'Bot session terminated.');
+    }
   }
 
   private async persistActiveLoopsState() {
@@ -2573,7 +2598,7 @@ export class WhatsAppBotInstance {
         }))
       };
       const sessionRef = doc(db, 'sessions', this.sessionId);
-      await updateDoc(sessionRef, { activeLoops }).catch(() => {});
+      await updateDoc(sessionRef, { activeLoops }, this.lifecycleEpoch).catch(() => {});
     } catch (err: any) {
       console.error(`[StateRecovery] Failed to save active loops state: ${err.message}`);
     }
@@ -2727,6 +2752,7 @@ export class WhatsAppBotInstance {
 // Master Session Manager Map
 class WhatsAppSessionManager {
   private activeInstances = new Map<string, WhatsAppBotInstance>();
+  private deletingSessions = new Set<string>();
   private globalBinder: ((sessionId: string, inst: WhatsAppBotInstance) => void) | null = null;
 
   constructor() {
@@ -2735,6 +2761,9 @@ class WhatsAppSessionManager {
       try {
         const active = await getAllActiveSessions();
         for (const data of active) {
+          if (this.isDeleting(data.id) || isSessionDeleting(data.id)) {
+            continue;
+          }
           try {
             const inst = this.getOrCreateInstance(data.id);
             if (!inst.isConnected && !inst.isConnecting && data.status !== 'Disconnected') {
@@ -2752,6 +2781,18 @@ class WhatsAppSessionManager {
       }
     }, 120000);
     supervisorTimer.unref?.();
+  }
+
+  public markDeleting(sessionId: string): void {
+    this.deletingSessions.add(sessionId);
+  }
+
+  public unmarkDeleting(sessionId: string): void {
+    this.deletingSessions.delete(sessionId);
+  }
+
+  public isDeleting(sessionId: string): boolean {
+    return this.deletingSessions.has(sessionId);
   }
 
   public registerGlobalBinder(binder: (sessionId: string, inst: WhatsAppBotInstance) => void) {
@@ -2785,10 +2826,10 @@ class WhatsAppSessionManager {
     }
   }
 
-  public removeInstance(sessionId: string) {
+  public removeInstance(sessionId: string, skipPersistence = false) {
     const inst = this.activeInstances.get(sessionId);
     if (inst) {
-      inst.shutdown();
+      inst.shutdown(true, skipPersistence);
       this.activeInstances.delete(sessionId);
     }
   }
