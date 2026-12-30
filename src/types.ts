@@ -54,6 +54,9 @@ export interface BotSession {
   botMode: 'all' | 'group' | 'dm';
   botEnabled: boolean;
   processFromMe: boolean;
+  alwaysOnline?: boolean;
+  readReceipts?: boolean;
+  autoRead?: boolean;
   delays: BotDelays;
   stats: BotStats;
   allowedGroups: string[] | null;
