@@ -398,6 +398,7 @@ export class WhatsAppBotInstance {
   private hxActive = false;
   private hxChatJid: string | null = null;
   private hxGeneration = 0;
+  private hxCooldownUntil = new Map<string, number>();
 
   // Temp Spammer active state timers mapped by Chat Jid
   private tempIntervals = new Map<string, NodeJS.Timeout>();
@@ -1498,6 +1499,7 @@ export class WhatsAppBotInstance {
   private stopHxLoop(chatJid?: string): boolean {
     if (!this.hxActive || (chatJid && this.hxChatJid !== chatJid)) return false;
     this.hxActive = false;
+    if (this.hxChatJid) this.hxCooldownUntil.set(this.hxChatJid, Date.now() + 60_000);
     this.hxChatJid = null;
     this.hxGeneration++;
     if (this.hxTimer) {
@@ -1726,7 +1728,7 @@ export class WhatsAppBotInstance {
           `◽ \`${activePrefix}unmute\` - Deactivate reply tracking\n\n` +
           `⚡ *HX CUSTOM MESSAGE:*\n` +
           `◽ \`${activePrefix}hx <text>\` - Send formatted custom text (max 5 sends, 30s apart)\n` +
-          `◽ \`${activePrefix}hx stop\` - Stop the active HX loop\n\n` +
+          `◽ \`${activePrefix}hx stop\` - Stop the active HX loop (60s restart cooldown)\n\n` +
           `👿 *🔥 𝙃𝘼𝙏𝙀𝙍 𝙎𝙋𝘼𝙈 规:*\n` +
           `◽ \`hax start\` / \`${activePrefix}hax start\` - Boot fast hater loops (9s/12s/15s)\n` +
           `◽ \`stop hax\` / \`${activePrefix}hax stop\` - Shutdown hater loops\n` +
@@ -1930,6 +1932,12 @@ export class WhatsAppBotInstance {
         }
         if (this.hxActive) {
           await reply(`⚠️ An HX loop is already active. Use ${prefix}hx stop first.`);
+          break;
+        }
+        const cooldownUntil = this.hxCooldownUntil.get(chatJid) || 0;
+        if (Date.now() < cooldownUntil) {
+          const waitSeconds = Math.ceil((cooldownUntil - Date.now()) / 1000);
+          await reply(`⏳ HX cooldown active. Try again in ${waitSeconds}s.`);
           break;
         }
         const contextInfo = msg?.message?.extendedTextMessage?.contextInfo
