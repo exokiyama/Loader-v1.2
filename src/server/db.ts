@@ -1877,11 +1877,11 @@ export async function getLogs(sessionId: string, limitAmount = 50): Promise<LogE
                  ORDER BY CASE WHEN level IN ('error', 'warn', 'success', 'sys', 'cmd') THEN 0 ELSE 1 END,
                    timestamp DESC, id DESC
                ) AS retention_rank
-             FROM bot_logs WHERE session_id = $1
+             FROM bot_logs WHERE session_id = $1 AND timestamp >= $2
            ) ranked
-           WHERE retention_rank <= $2
+           WHERE retention_rank <= $3
            ORDER BY timestamp DESC, id DESC`,
-          [sessionId, limitAmount]
+          [sessionId, Date.now() - SESSION_LOG_RETENTION_MS, limitAmount]
         ),
         'getLogs'
       );
