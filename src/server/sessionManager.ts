@@ -1992,7 +1992,7 @@ export class WhatsAppBotInstance {
           || msg?.message?.videoMessage?.contextInfo
           || msg?.message?.documentMessage?.contextInfo;
         const sourceMentions: string[] = Array.isArray(contextInfo?.mentionedJid)
-          ? contextInfo.mentionedJid.map((jid: unknown) => normalizeJid(jid)).filter((jid: string | null): jid is string => Boolean(jid))
+          ? contextInfo.mentionedJid.map((jid: unknown) => typeof jid === 'string' ? normalizeJid(jid) : null).filter((jid: string | null): jid is string => Boolean(jid))
           : [];
         const mentionTokens = Array.from(payload.matchAll(/@(\d{5,16})/g)).map(match => match[1]);
         const mentions = sourceMentions.filter(jid => {
