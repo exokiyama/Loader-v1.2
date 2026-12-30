@@ -37,6 +37,8 @@ test('Phase 6: botFormatter renders clean Haxtanx-Loader V1.2 cards with zero th
   assert.match(ping, /Alpha Node \(sess_1\)/);
   assert.match(ping, /Active loops: 2/);
   assert.match(ping, /GROUP/);
+  assert.ok(!ping.includes('`!'));
+  assert.ok(!ping.includes('╭━━'));
 
   const menu = formatMenuMessage({
     prefix: '!',
@@ -45,7 +47,9 @@ test('Phase 6: botFormatter renders clean Haxtanx-Loader V1.2 cards with zero th
   });
   assert.ok(menu.caption.includes(BOT_BRAND_NAME));
   assert.ok(menu.body.includes('!help'));
-  assert.ok(menu.body.includes('!stopall'));
+  assert.ok(menu.body.includes('!𝐬𝐭𝐨𝐩𝐚𝐥𝐥'));
+  assert.ok(!menu.body.includes('`!'));
+  assert.ok(!menu.body.includes('╭━━'));
   assert.ok(menu.body.includes('Active loops: 1'));
 
   const stats = formatStatsMessage({
@@ -123,6 +127,8 @@ test('Phase 6: unknown command suggests closest match and all branding artwork e
   assert.ok(unknown.includes('Did you mean: %𝐩𝐢𝐧𝐠?'));
   assert.ok(unknown.includes('%𝐦𝐞𝐧𝐮'));
   assert.ok(unknown.includes('%𝐬𝐭𝐨𝐩𝐚𝐥𝐥'));
+  assert.ok(!unknown.includes('`%'));
+  assert.ok(!unknown.includes('╭━━'));
 
   for (const rel of BRANDING_ARTWORK_PATHS) {
     const abs = path.join(ROOT, rel);
