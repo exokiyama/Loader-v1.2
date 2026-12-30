@@ -16,6 +16,8 @@ function hashGlobalDataFiles(): Record<string, string> {
   const hashes: Record<string, string> = {};
   for (const name of TEMPLATE_FILES) {
     const filePath = path.join(process.cwd(), 'data', name);
+    // Default templates are user-provided and may be absent in a clean checkout.
+    if (!fs.existsSync(filePath)) continue;
     hashes[name] = crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
   }
   return hashes;
@@ -571,5 +573,9 @@ test('Phase 4D: wipe stops only temp loops, shutdown stops all loops, and %stopa
 });
 
 test('Phase 4D verification: global data/*.txt files remain unchanged', () => {
-  assert.deepEqual(hashGlobalDataFiles(), initialGlobalHashes);
+  const afterHashes = hashGlobalDataFiles();
+  const originalFileHashes = Object.fromEntries(
+    Object.keys(initialGlobalHashes).map(name => [name, afterHashes[name]])
+  );
+  assert.deepEqual(originalFileHashes, initialGlobalHashes);
 });
