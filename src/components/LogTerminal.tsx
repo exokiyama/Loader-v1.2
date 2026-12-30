@@ -1,7 +1,15 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { LogEntry } from '../types';
 import { api } from '../lib/api';
-import { Trash2, AlertCircle, FileText, Search, Play, Pause, ChevronRight } from 'lucide-react';
+import {
+  AlertCircle,
+  ChevronRight,
+  FileText,
+  Pause,
+  Play,
+  Search,
+  Trash2
+} from 'lucide-react';
 
 interface LogTerminalProps {
   sessionId: string;
@@ -13,184 +21,219 @@ export const LogTerminal: React.FC<LogTerminalProps> = ({ sessionId, isConnected
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedLevel, setSelectedLevel] = useState<string>('all');
   const [isLive, setIsLive] = useState(true);
+  const [streamError, setStreamError] = useState<string | null>(null);
   const terminalEndRef = useRef<HTMLDivElement>(null);
 
-  // Load snapshot logs
+  // Load initial snapshot logs
   useEffect(() => {
     let active = true;
     const fetchLogs = async () => {
       try {
         const { data, error } = await api.sessions.logs(sessionId);
-        if (active && !error) {
+        if (!active) return;
+        if (error) {
+          setStreamError(error);
+        } else {
           setLogs([...data].reverse());
+          setStreamError(null);
         }
-      } catch (err) {
-        console.error('Failed to load initial logs:', err);
+      } catch (err: any) {
+        if (active) setStreamError(err?.message || 'Failed to load logs.');
       }
     };
 
     fetchLogs();
-
     return () => {
       active = false;
     };
   }, [sessionId]);
 
-  // Hook WebSocket connection to receive real-time operational logs
+  // Stream real-time logs over WebSocket with reconnect
   useEffect(() => {
     if (!isLive) return;
 
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${window.location.host}`;
-    const ws = new WebSocket(wsUrl);
+    let closedByUnmount = false;
+    let reconnectTimer: number | null = null;
+    let ws: WebSocket | null = null;
 
-    ws.onopen = () => {
-      // Subscribe to this session updates
-      ws.send(JSON.stringify({ type: 'subscribe', sessionId }));
-    };
+    const connect = () => {
+      if (closedByUnmount) return;
+      ws = new WebSocket(wsUrl);
 
-    ws.onmessage = (event) => {
-      try {
-        const parsed = JSON.parse(event.data);
-        if (parsed.type === 'log' && parsed.data) {
-          const log = parsed.data as LogEntry;
-          setLogs(prev => {
-            // Cap history to 100 entries to prevent rendering slowing down
-            const merged = [...prev, log];
-            if (merged.length > 100) {
-              return merged.slice(merged.length - 100);
-            }
-            return merged;
-          });
+      ws.onopen = () => {
+        setStreamError(null);
+        ws?.send(JSON.stringify({ type: 'subscribe', sessionId }));
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const parsed = JSON.parse(event.data);
+          if (parsed.type === 'log' && parsed.data) {
+            const log = parsed.data as LogEntry;
+            setLogs((prev) => {
+              const merged = [...prev, log];
+              return merged.length > 100 ? merged.slice(merged.length - 100) : merged;
+            });
+          } else if (parsed.type === 'error' && parsed.error) {
+            setStreamError(String(parsed.error));
+          }
+        } catch {
+          // Ignore malformed WS frame
         }
-      } catch {}
+      };
+
+      ws.onclose = () => {
+        if (!closedByUnmount) {
+          reconnectTimer = window.setTimeout(connect, 4000);
+        }
+      };
     };
+
+    connect();
 
     return () => {
-      ws.close();
+      closedByUnmount = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      ws?.close();
     };
   }, [sessionId, isLive]);
 
-  // Auto-scroll terminal
   useEffect(() => {
     if (terminalEndRef.current) {
       terminalEndRef.current.scrollIntoView({ behavior: 'smooth' });
     }
   }, [logs]);
 
-  const handleClearLogs = () => {
-    setLogs([]);
-  };
-
   const getLevelColor = (level: LogEntry['level']) => {
     switch (level) {
-      case 'info': return 'text-sky-400';
-      case 'success': return 'text-emerald-400 font-medium';
-      case 'warn': return 'text-yellow-500';
-      case 'error': return 'text-red-500 font-semibold';
-      case 'cmd': return 'text-fuchsia-400 font-medium';
-      case 'msg': return 'text-cyan-300';
-      case 'sys': return 'text-slate-400 italic';
-      default: return 'text-slate-300';
+      case 'info': return 'text-sky-300';
+      case 'success': return 'text-emerald-300 font-medium';
+      case 'warn': return 'text-amber-300';
+      case 'error': return 'text-rose-400 font-semibold';
+      case 'cmd': return 'text-fuchsia-300 font-medium';
+      case 'msg': return 'text-violet-300';
+      case 'sys': return 'text-zinc-400 italic';
+      default: return 'text-zinc-300';
     }
   };
 
-  const filteredLogs = logs.filter(log => {
+  const filteredLogs = logs.filter((log) => {
     const matchesSearch = log.message.toLowerCase().includes(searchTerm.toLowerCase());
     const matchesLevel = selectedLevel === 'all' || log.level === selectedLevel;
     return matchesSearch && matchesLevel;
   });
 
   return (
-    <div className="bg-[#141414] border border-[#262626] rounded-xl overflow-hidden shadow-2xl flex flex-col h-[500px]">
-      
-      {/* Terminal Title / Control bar */}
-      <div className="bg-[#0D0D0D] border-b border-[#262626] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <label className="text-xs font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-1.5 select-none">
-          <span className={`w-2 h-2 rounded-full ${isConnected ? 'bg-[#25D366] shadow-[0_0_8px_#25D366]' : 'bg-[#EF4444]'}`}></span>
-          Live Bot Output Log Terminal
-        </label>
- 
-        <div className="flex items-center gap-2 flex-wrap">
-          {/* Level filters */}
+    <div className="flex h-[520px] flex-col overflow-hidden rounded-2xl border border-edge bg-charcoal shadow-xl">
+      {/* Terminal Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-edge bg-obsidian/90 px-4 py-3">
+        <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-zinc-200 select-none">
+          <span
+            className={`h-2 w-2 rounded-full ${
+              isConnected ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]' : 'bg-zinc-600'
+            }`}
+          />
+          Live Log Terminal
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
           <select
+            aria-label="Filter logs by level"
             value={selectedLevel}
             onChange={(e) => setSelectedLevel(e.target.value)}
-            className="text-[10px] bg-[#0A0A0A] border border-[#262626] rounded px-2.5 py-1 text-slate-300 outline-none"
+            className="h-8 rounded-lg border border-edge bg-charcoal px-2.5 text-[11px] text-zinc-200 focus:border-violet-500"
           >
-            <option value="all">levels: ALL</option>
-            <option value="msg">Messages only</option>
-            <option value="cmd">Commands only</option>
-            <option value="success">Successes</option>
+            <option value="all">All Levels</option>
+            <option value="msg">Messages</option>
+            <option value="cmd">Commands</option>
+            <option value="success">Success</option>
             <option value="warn">Warnings</option>
             <option value="error">Errors</option>
-            <option value="sys">System events</option>
+            <option value="sys">System</option>
           </select>
- 
-          {/* Pause / Play live stream */}
+
           <button
+            type="button"
             onClick={() => setIsLive(!isLive)}
+            aria-label={isLive ? 'Pause live log stream' : 'Resume live log stream'}
             title={isLive ? 'Pause live logs' : 'Resume live logs'}
-            className={`p-1.5 rounded bg-[#0A0A0A] border hover:bg-[#262626] cursor-pointer ${
-              isLive ? 'border-[#25D366]/30 text-[#25D366]' : 'border-[#262626] text-gray-500'
+            className={`flex h-8 w-8 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+              isLive
+                ? 'border-violet-500/40 bg-violet-500/15 text-violet-200'
+                : 'border-edge bg-charcoal text-zinc-500 hover:text-zinc-200'
             }`}
           >
-            {isLive ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+            {isLive ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
           </button>
- 
-          {/* Search bar */}
+
           <div className="relative">
-            <span className="absolute inset-y-0 left-0 pl-2.5 flex items-center text-gray-500 pointer-events-none">
-              <Search className="w-3.5 h-3.5" />
-            </span>
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
             <input
               type="text"
-              placeholder="Filter console..."
+              aria-label="Search console logs"
+              placeholder="Filter logs..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="text-[10px] bg-[#0A0A0A] border border-[#262626] rounded pl-7 pr-3 py-1 text-slate-300 outline-none w-36 focus:border-gray-500 focus:w-44 transition-all"
+              className="h-8 w-32 sm:w-36 rounded-lg border border-edge bg-charcoal pl-8 pr-2.5 text-[11px] text-zinc-200 placeholder:text-zinc-600 focus:border-violet-500 focus:w-44 transition-all"
             />
           </div>
- 
+
           <button
-            onClick={handleClearLogs}
-            title="Clear display logs"
-            className="p-1.5 rounded bg-[#0A0A0A] hover:bg-[#262626] hover:text-red-450 border border-[#262626] text-gray-400 cursor-pointer"
+            type="button"
+            onClick={() => setLogs([])}
+            aria-label="Clear displayed logs"
+            title="Clear displayed logs"
+            className="flex h-8 w-8 items-center justify-center rounded-lg border border-edge bg-charcoal text-zinc-400 transition-colors hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-300 cursor-pointer"
           >
-            <Trash2 className="w-3.5 h-3.5" />
+            <Trash2 className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
- 
-      {/* Terminal logs body display screen */}
-      <div className="flex-1 overflow-y-auto font-mono text-[11px] p-4 bg-[#050505] text-[#E5E5E5] space-y-1.5 leading-relaxed selection:bg-zinc-800 scrollbar-hide">
-        
-        {/* Helper tip */}
-        <div className="text-[10px] text-gray-500 border-b border-[#262626] pb-2 mb-2 italic">
-          💡 Commands executed in chats like "ping" or "help" will auto-log directly into this real-time stream.
+
+      {streamError && (
+        <div
+          role="alert"
+          className="flex items-center gap-2 border-b border-rose-500/30 bg-rose-500/10 px-4 py-2 text-[11px] text-rose-200"
+        >
+          <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+          <span className="truncate">{streamError}</span>
         </div>
- 
+      )}
+
+      {/* Logs Feed */}
+      <div className="hx-scrollbar flex-1 overflow-y-auto bg-[#06050a] p-4 font-mono text-[11px] leading-relaxed space-y-1.5">
+        <div className="border-b border-edge pb-2 mb-2 text-[10px] text-zinc-500">
+          Commands executed in WhatsApp (such as %menu, %help, %stats, %ping) stream here in real time.
+        </div>
+
         {filteredLogs.map((log) => (
-          <div key={log.id} className="group hover:bg-[#141414]/30 py-0.5 rounded px-1 transition-all flex items-start gap-1">
-            <span className="text-gray-600 select-none text-[10px] pr-1 pt-0.5 flex items-center">
-              {new Date(log.timestamp).toLocaleTimeString([], { hour12: false })}{' '}
-              <ChevronRight className="w-2.5 h-2.5 ml-1 opacity-0 group-hover:opacity-60 transition-opacity" />
+          <div
+            key={log.id}
+            className="group flex items-start gap-1.5 rounded-md px-1.5 py-0.5 transition-colors hover:bg-charcoal/80"
+          >
+            <span className="flex shrink-0 items-center pt-0.5 text-[10px] text-zinc-600 select-none">
+              {new Date(log.timestamp).toLocaleTimeString([], { hour12: false })}
+              <ChevronRight className="ml-0.5 h-2.5 w-2.5 opacity-0 group-hover:opacity-60 transition-opacity" />
             </span>
-            
-            <span className={`uppercase font-semibold select-none mr-2 text-[9px] px-1 rounded-sm tracking-wider bg-[#0C0C0C] border border-[#262626] ${getLevelColor(log.level)}`}>
+
+            <span
+              className={`shrink-0 rounded border border-edge bg-charcoal px-1.5 py-0 text-[9px] font-semibold uppercase tracking-wider select-none ${getLevelColor(log.level)}`}
+            >
               {log.level}
             </span>
- 
-            <span className={getLevelColor(log.level)}>
+
+            <span className={`break-words min-w-0 ${getLevelColor(log.level)}`}>
               {log.message}
             </span>
           </div>
         ))}
 
         {filteredLogs.length === 0 && (
-          <div className="flex flex-col items-center justify-center py-20 text-slate-600 select-none">
-            <FileText className="w-8 h-8 mb-2 opacity-30 animate-pulse" />
-            <p className="italic">Loading Terminal idle.... Waiting for bot activity ...</p>
+          <div className="flex flex-col items-center justify-center py-20 text-zinc-600 select-none">
+            <FileText className="mb-2 h-8 w-8 opacity-40" />
+            <p className="text-xs">No log entries yet. Waiting for bot activity...</p>
           </div>
         )}
 

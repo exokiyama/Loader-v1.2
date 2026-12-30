@@ -3,7 +3,21 @@ import { api } from './lib/api';
 import { AuthUser, BotSession } from './types';
 import { AuthPanel } from './components/AuthPanel';
 import { ActiveSessionView } from './components/ActiveSessionView';
-import { Bot, LogOut, Plus, ArrowRight, User as UserIcon, ShieldCheck } from 'lucide-react';
+import {
+  Activity,
+  AlertCircle,
+  ArrowRight,
+  Bot,
+  Command,
+  LogOut,
+  MessageSquare,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  User as UserIcon,
+  Wifi,
+  X
+} from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
 export default function App() {
@@ -11,10 +25,17 @@ export default function App() {
   const [authChecking, setAuthChecking] = useState(true);
   const [sessions, setSessions] = useState<BotSession[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [isSyncing, setIsSyncing] = useState(false);
+
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newBotName, setNewBotName] = useState('');
   const [newBotId, setNewBotId] = useState('');
+  const [createError, setCreateError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+
+  const [tojiImgFailed, setTojiImgFailed] = useState(false);
+  const [yujiImgFailed, setYujiImgFailed] = useState(false);
 
   // Restore and monitor authentication via verified server-side session
   useEffect(() => {
@@ -23,6 +44,7 @@ export default function App() {
       if (!nextUser) {
         setSelectedSessionId(null);
         setSessions([]);
+        setSyncError(null);
       }
     });
 
@@ -33,46 +55,81 @@ export default function App() {
     return unsubscribe;
   }, []);
 
+  const fetchSessions = async (showSpinner = false) => {
+    if (showSpinner) setIsSyncing(true);
+    try {
+      const { data, error } = await api.sessions.list();
+      if (error) {
+        setSyncError(error);
+      } else {
+        setSessions(data);
+        setSyncError(null);
+      }
+    } catch (err: any) {
+      setSyncError(err?.message || 'Failed to sync bot sessions.');
+    } finally {
+      if (showSpinner) setIsSyncing(false);
+    }
+  };
+
   // Sync sessions from authenticated backend API
   useEffect(() => {
     if (!user) return;
-
-    const fetchSessions = async () => {
-      try {
-        const { data, error } = await api.sessions.list();
-        if (!error) {
-          setSessions(data);
-        }
-      } catch (err) {
-        console.error('Failed to sync sessions from database:', err);
-      }
-    };
-
-    fetchSessions();
-    const interval = setInterval(fetchSessions, 3000);
-
+    fetchSessions(true);
+    const interval = setInterval(() => fetchSessions(false), 3000);
     return () => clearInterval(interval);
   }, [user]);
+
+  // Close Create modal with Escape key
+  useEffect(() => {
+    if (!showCreateModal) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !creating) {
+        setShowCreateModal(false);
+        setCreateError(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showCreateModal, creating]);
 
   const handleLogout = async () => {
     await api.auth.signOut();
   };
 
+  const openCreateModal = () => {
+    setCreateError(null);
+    setShowCreateModal(true);
+  };
+
   const handleCreateSession = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
-    if (!newBotName.trim()) {
-      alert('Bot Name is required!');
+    setCreateError(null);
+
+    const trimmedName = newBotName.trim();
+    if (!trimmedName) {
+      setCreateError('Bot profile name is required.');
+      return;
+    }
+    if (trimmedName.length > 80) {
+      setCreateError('Bot profile name must be 80 characters or fewer.');
+      return;
+    }
+
+    const cleanedId = newBotId.replace(/[^a-zA-Z0-9_-]/g, '').trim();
+    if (newBotId.trim() && cleanedId !== newBotId.trim()) {
+      setCreateError('Custom ID can only contain letters, numbers, hyphens (-), and underscores (_).');
       return;
     }
 
     setCreating(true);
     try {
-      const generatedId = newBotId.replace(/[^a-zA-Z0-9_\-]/g, '').trim() || 'bot_' + Math.random().toString(36).substring(2, 10);
+      const generatedId = cleanedId || `bot_${Math.random().toString(36).substring(2, 10)}`;
 
       const { data: created, error } = await api.sessions.create({
         id: generatedId,
-        name: newBotName.trim(),
+        name: trimmedName,
         botMode: 'all',
         botEnabled: true,
         processFromMe: true,
@@ -88,17 +145,19 @@ export default function App() {
         mentUsers: [],
         leakImages: []
       });
+
       if (error || !created) {
-        throw new Error(error || 'Failed to register configuration profile.');
+        setCreateError(error || 'Failed to register configuration profile.');
+        return;
       }
 
-      setSessions(prev => [...prev, created]);
+      setSessions((prev) => [...prev, created]);
       setNewBotName('');
       setNewBotId('');
+      setCreateError(null);
       setShowCreateModal(false);
     } catch (err: any) {
-      console.error(err);
-      alert('Failed to register configuration profile: ' + err.message);
+      setCreateError(err?.message || 'Failed to register configuration profile.');
     } finally {
       setCreating(false);
     }
@@ -106,9 +165,12 @@ export default function App() {
 
   if (authChecking) {
     return (
-      <div className="min-h-screen bg-[#0A0A0A] flex flex-col justify-center items-center select-none font-mono">
-        <Bot className="w-10 h-10 text-[#25D366] animate-pulse mb-3" />
-        <p className="text-xs text-slate-500 tracking-wider">Acquiring sandbox claims credentials...</p>
+      <div className="min-h-screen bg-obsidian flex flex-col justify-center items-center px-4 text-center">
+        <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-violet-500/30 bg-violet-500/10 text-violet-300 shadow-lg shadow-violet-950/50 mb-4">
+          <Bot className="w-7 h-7 animate-pulse" />
+        </div>
+        <p className="text-sm font-semibold text-white">Haxtanx-Loader V1.2</p>
+        <p className="mt-1 text-xs font-mono text-zinc-500">Verifying session credentials...</p>
       </div>
     );
   }
@@ -117,235 +179,521 @@ export default function App() {
     return <AuthPanel onAuthSuccess={() => {}} />;
   }
 
-  const selectedSession = sessions.find(s => s.id === selectedSessionId);
+  const selectedSession = sessions.find((s) => s.id === selectedSessionId);
+
+  // Live aggregate metrics derived strictly from backend sessions
+  const onlineCount = sessions.filter((s) => s.status === 'Connected').length;
+  const totalMsgs = sessions.reduce((acc, s) => acc + (s.stats?.msgs || 0), 0);
+  const totalCmds = sessions.reduce((acc, s) => acc + (s.stats?.cmds || 0), 0);
 
   return (
-    <div className="min-h-screen bg-[#0A0A0A] text-[#E5E5E5] font-sans relative overflow-x-hidden selection:bg-zinc-800">
-      
-      {/* Decorative gradients */}
-      <div className="absolute top-0 right-0 w-[500px] h-[500px] bg-[#25D366]/5 rounded-full blur-3xl pointer-events-none" />
-      <div className="absolute bottom-0 left-0 w-[500px] h-[500px] bg-[#25D366]/5 rounded-full blur-3xl pointer-events-none" />
+    <div className="min-h-screen bg-obsidian text-[#ece9f6] font-sans relative overflow-x-hidden flex flex-col">
+      {/* Ambient purple glow layers */}
+      <div className="pointer-events-none fixed top-0 right-0 h-[520px] w-[520px] rounded-full bg-violet-700/12 blur-[140px]" />
+      <div className="pointer-events-none fixed bottom-0 left-0 h-[480px] w-[480px] rounded-full bg-purple-900/15 blur-[130px]" />
 
-      {/* Primary Global Navigation */}
-      <nav className="bg-[#0D0D0D] border-b border-[#262626] sticky top-0 z-40 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-4 min-h-16 py-3 flex flex-wrap items-center justify-between gap-y-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 bg-[#25D366]/10 border border-[#25D366]/25 rounded-lg flex items-center justify-center text-[#25D366]">
-              <Bot className="w-4 h-4" />
+      {/* Global Navigation */}
+      <header className="sticky top-0 z-40 border-b border-edge bg-obsidian/90 backdrop-blur-xl">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <button
+            type="button"
+            onClick={() => setSelectedSessionId(null)}
+            className="flex items-center gap-3 text-left cursor-pointer group rounded-xl pr-2"
+          >
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-violet-400/30 bg-violet-600/15 text-violet-300 transition-colors group-hover:border-violet-400/60 group-hover:bg-violet-600/25">
+              <Bot className="h-4.5 w-4.5" />
             </div>
-            <div>
-              <span className="text-sm font-bold text-white tracking-tight h-full">HAXTANX</span>
-              <span className="text-[9px] uppercase font-bold text-violet-300 bg-violet-500/10 px-1.5 py-0.5 rounded ml-2 border border-violet-400/25 font-mono">LOADER V1.2</span>
+            <div className="leading-tight">
+              <div className="flex items-center gap-2">
+                <span className="text-sm sm:text-base font-bold tracking-tight text-white">
+                  Haxtanx-Loader
+                </span>
+                <span className="rounded-md border border-violet-400/30 bg-violet-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-violet-200">
+                  V1.2
+                </span>
+              </div>
+              <p className="hidden sm:block text-[10px] text-zinc-500">
+                WhatsApp Bot Orchestrator
+              </p>
             </div>
-          </div>
+          </button>
 
-          <div className="flex items-center gap-2 sm:gap-4">
-            <div className="hidden sm:flex items-center gap-2 bg-[#0A0A0A] pl-3 pr-4 py-1.5 rounded-lg border border-[#262626]">
-              <UserIcon className="w-3.5 h-3.5 text-slate-400" />
-              <div>
-                <p className="text-[10px] font-bold text-slate-305 leading-none">
-                  {user.username || 'Sandbox Admin'}
+          <div className="flex items-center gap-2 sm:gap-3">
+            {!selectedSession && (
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="h-9 rounded-xl bg-violet-600 hover:bg-violet-500 px-3 sm:px-4 text-xs font-semibold text-white shadow-lg shadow-violet-950/50 transition-all flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">New Profile</span>
+                <span className="sm:hidden">New</span>
+              </button>
+            )}
+
+            <div className="hidden md:flex items-center gap-2.5 rounded-xl border border-edge bg-charcoal px-3 py-1.5">
+              <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-violet-500/15 text-violet-300">
+                <UserIcon className="h-3.5 w-3.5" />
+              </div>
+              <div className="leading-none">
+                <p className="text-[11px] font-semibold text-zinc-100">
+                  {user.username || 'Account'}
                 </p>
-                <p className="text-[9px] text-slate-500 mt-0.5 max-w-[140px] truncate leading-none">
-                  {user.email || 'developer_mode'}
+                <p className="mt-0.5 max-w-[160px] truncate text-[10px] text-zinc-500">
+                  {user.email}
                 </p>
               </div>
             </div>
 
             <button
+              type="button"
               onClick={handleLogout}
-              className="h-8 pr-3 pl-2 hover:bg-[#262626] rounded-lg text-slate-400 hover:text-red-400 flex items-center gap-1.5 text-xs font-semibold cursor-pointer transition-all"
+              className="h-9 rounded-xl border border-edge bg-charcoal px-3 text-xs font-semibold text-zinc-300 transition-colors hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-300 flex items-center gap-1.5 cursor-pointer"
             >
-              <LogOut className="w-3.5 h-3.5" /> Logout
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Logout</span>
             </button>
           </div>
         </div>
-      </nav>
+      </header>
 
-      {/* Main Container routes */}
-      {selectedSession ? (
-        <ActiveSessionView
-          session={selectedSession}
-          onBack={() => setSelectedSessionId(null)}
-        />
-      ) : (
-        <div className="max-w-7xl mx-auto px-3 sm:px-4 py-6 sm:py-10">
-          
-          {/* Welcome Billboard banner */}
-          <section className="mb-8 sm:mb-10 min-h-[250px] sm:min-h-[270px] bg-[#111014] border border-violet-400/20 rounded-2xl relative overflow-hidden shadow-2xl">
-            <img
-              src="/assets/branding/toji-hero.webp"
-              alt="Toji Fushiguro — Haxtanx Loader V1.2"
-              className="absolute inset-0 w-full h-full object-cover object-center opacity-55"
-              fetchPriority="high"
-            />
-            <div className="absolute inset-0 bg-gradient-to-r from-[#09080d] via-[#09080d]/90 to-[#09080d]/15" />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#09080d]/80 via-transparent to-transparent" />
-            <div className="relative z-10 w-full max-w-2xl p-6 sm:p-10 flex flex-col items-start justify-center min-h-[250px] sm:min-h-[270px]">
-              <span className="text-[10px] uppercase tracking-[0.28em] font-bold text-violet-300 mb-3">Connection engine • V1.2</span>
-              <h1 className="text-3xl sm:text-4xl font-black tracking-tight text-white mb-3">
-                HAXTANX <span className="text-violet-300">LOADER</span>
-              </h1>
-              <p className="text-xs sm:text-sm text-zinc-300 max-w-lg leading-relaxed mb-6 font-sans">
-                Manage your WhatsApp sessions, pairing, automation and bot configuration from one workspace.
-              </p>
-              <button
-              onClick={() => setShowCreateModal(true)}
-              className="h-10 px-5 bg-[#25D366] hover:bg-opacity-95 text-black rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all"
-            >
-              <Plus className="w-4 h-4 text-black stroke-[3px]" /> Register Bot Profile
-            </button>
-            </div>
-          </section>
-
-          {/* Sessions grid listing */}
-          <h2 className="text-xs font-bold uppercase tracking-widest text-slate-550 mb-4 select-none font-mono">
-            Active Bot Profiles ({sessions.length})
-          </h2>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
-            {sessions.map((sess) => {
-              const isOnline = sess.status === 'Connected';
-              const isPending = sess.status === 'Connecting';
-
-              return (
-                <motion.div
-                  layout
-                  key={sess.id}
-                  className="bg-[#141414] border border-[#262626] hover:border-gray-500 transition-all p-4 sm:p-5 rounded-xl flex flex-col justify-between min-h-48 h-auto group shadow-xl"
-                >
-                  <div>
-                    <div className="flex items-start justify-between">
-                      <div className="flex items-center gap-2">
-                        <div className="w-8 h-8 rounded-lg bg-[#0A0A0A] border border-[#262626] flex items-center justify-center text-slate-400 group-hover:text-[#25D366] transition-colors">
-                          <Bot className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <h3 className="text-sm font-bold text-white group-hover:text-[#25D366] transition-colors">
-                            {sess.name}
-                          </h3>
-                          <p className="text-[10px] text-zinc-500 font-mono">ID: {sess.id}</p>
-                        </div>
-                      </div>
-
-                      <span className={`inline-flex items-center gap-1 py-0.5 px-2 rounded-full text-[10px] font-semibold ${
-                        isOnline ? 'bg-[#25D366]/10 text-[#25D366] border border-[#25D366]/20' :
-                        isPending ? 'bg-blue-550/10 text-blue-400 border border-blue-550/25 animate-pulse' :
-                        'bg-[#0A0A0A] text-zinc-500 border border-[#262626]'
-                      }`}>
-                        <span className={`w-1.5 h-1.5 rounded-full ${isOnline ? 'bg-[#25D366]' : isPending ? 'bg-blue-400' : 'bg-slate-600'}`} />
-                        {sess.status}
-                      </span>
-                    </div>
-
-                    <div className="mt-4 grid grid-cols-3 gap-2 bg-[#0A0A0A]/40 p-2.5 rounded-lg border border-[#262626]">
-                      <div className="text-center font-mono">
-                        <p className="text-[9px] uppercase font-bold text-zinc-600">Seen</p>
-                        <p className="text-xs font-bold text-slate-300 mt-0.5">{sess.stats?.msgs || 0}</p>
-                      </div>
-                      <div className="text-center border-x border-[#262626] font-mono">
-                        <p className="text-[9px] uppercase font-bold text-zinc-600">Replied</p>
-                        <p className="text-xs font-bold text-slate-300 mt-0.5">{sess.stats?.replies || 0}</p>
-                      </div>
-                      <div className="text-center font-mono">
-                        <p className="text-[9px] uppercase font-bold text-zinc-600">Mode</p>
-                        <p className="text-xs font-bold text-slate-300 mt-0.5 uppercase">{sess.botMode}</p>
-                      </div>
-                    </div>
-                  </div>
-
-                  <button
-                    onClick={() => setSelectedSessionId(sess.id)}
-                    className="w-full mt-4 h-9 bg-[#0A0A0A] hover:bg-[#25D366] hover:text-black border border-[#262626] hover:border-[#25D366] text-xs font-semibold text-slate-300 rounded-lg flex items-center justify-center gap-1 transition-all cursor-pointer"
-                  >
-                    Open Session Workspace <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </motion.div>
-              );
-            })}
-
-            {sessions.length === 0 && (
-              <div className="col-span-full border-2 border-dashed border-[#262626] py-16 text-center rounded-xl flex flex-col items-center justify-center">
-                <Bot className="w-12 h-12 text-[#262626] animate-pulse mb-3" />
-                <h3 className="text-sm font-bold text-white mb-1">No Bot Configurations Found</h3>
-                <p className="text-xs text-gray-500 max-w-sm mb-4 leading-normal font-sans">
-                  Create your first Haxtanx WhatsApp bot configuration profile.
-                </p>
+      {/* Main Content */}
+      <main className="relative z-10 flex-1">
+        {selectedSession ? (
+          <ActiveSessionView
+            session={selectedSession}
+            onBack={() => setSelectedSessionId(null)}
+          />
+        ) : (
+          <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8 space-y-8">
+            {/* Sync Error Alert */}
+            {syncError && (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+                  <span className="truncate">Session sync issue: {syncError}</span>
+                </div>
                 <button
-                  onClick={() => setShowCreateModal(true)}
-                  className="py-2 px-4 bg-[#141414] border border-[#262626] hover:border-gray-500 text-slate-300 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  type="button"
+                  onClick={() => fetchSessions(true)}
+                  className="rounded-lg border border-rose-400/30 bg-obsidian/60 px-3 py-1.5 text-[11px] font-semibold text-rose-100 hover:bg-rose-500/20 transition-colors cursor-pointer"
                 >
-                  <Plus className="w-4 h-4" /> Add Profile Configuration
+                  Retry Sync
                 </button>
               </div>
             )}
+
+            {/* Primary Hero Section — Toji Fushiguro Artwork */}
+            <section className="relative overflow-hidden rounded-3xl border border-violet-500/25 bg-[#0e0a18] shadow-2xl shadow-purple-950/35">
+              <div className="grid grid-cols-1 lg:grid-cols-12 items-stretch">
+                {/* Left Copy */}
+                <div className="relative z-10 lg:col-span-7 p-6 sm:p-10 lg:p-12 flex flex-col justify-center">
+                  <div className="inline-flex w-fit items-center gap-2 rounded-lg border border-violet-400/30 bg-violet-500/10 px-2.5 py-1 text-[10px] font-mono uppercase tracking-[0.22em] text-violet-200">
+                    <span className="h-1.5 w-1.5 rounded-full bg-violet-400" />
+                    Haxtanx-Loader V1.2
+                  </div>
+
+                  <h1 className="mt-4 text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-white leading-[1.08]">
+                    WhatsApp Bot <br className="hidden sm:block" />
+                    <span className="bg-gradient-to-r from-violet-300 via-purple-300 to-fuchsia-300 bg-clip-text text-transparent">
+                      Command Console
+                    </span>
+                  </h1>
+
+                  <p className="mt-4 max-w-xl text-sm leading-relaxed text-zinc-300">
+                    Deploy, pair, monitor, and configure every WhatsApp session from one unified dark workspace with real-time logs and persistent bot profiles.
+                  </p>
+
+                  <div className="mt-7 flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={openCreateModal}
+                      className="h-11 rounded-xl bg-violet-600 hover:bg-violet-500 px-5 text-xs sm:text-sm font-semibold text-white shadow-lg shadow-violet-900/50 transition-all flex items-center gap-2 cursor-pointer"
+                    >
+                      <Plus className="h-4 w-4" /> Register Bot Profile
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => fetchSessions(true)}
+                      disabled={isSyncing}
+                      className="h-11 rounded-xl border border-edge-strong bg-charcoal/80 hover:bg-surface-elevated px-4 text-xs sm:text-sm font-semibold text-zinc-200 transition-all flex items-center gap-2 disabled:opacity-60 cursor-pointer"
+                    >
+                      <RefreshCw className={`h-4 w-4 text-violet-300 ${isSyncing ? 'animate-spin' : ''}`} />
+                      Refresh Profiles
+                    </button>
+                  </div>
+                </div>
+
+                {/* Right Artwork — Toji Fushiguro */}
+                <div className="relative lg:col-span-5 min-h-[240px] sm:min-h-[300px] lg:min-h-[340px] overflow-hidden border-t lg:border-t-0 lg:border-l border-edge">
+                  {!tojiImgFailed ? (
+                    <img
+                      src="/assets/branding/toji-hero.webp"
+                      alt="Toji Fushiguro — Haxtanx-Loader V1.2 Hero"
+                      onError={() => setTojiImgFailed(true)}
+                      className="absolute inset-0 h-full w-full object-cover object-top"
+                      fetchPriority="high"
+                    />
+                  ) : (
+                    <div className="absolute inset-0 bg-gradient-to-br from-violet-950 to-obsidian flex items-center justify-center">
+                      <Bot className="h-16 w-16 text-violet-500/30" />
+                    </div>
+                  )}
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0e0a18] via-transparent to-transparent lg:bg-gradient-to-r lg:from-[#0e0a18]/75 lg:via-transparent lg:to-transparent" />
+                </div>
+              </div>
+            </section>
+
+            {/* Authenticated Dashboard Spotlight — Yuji Itadori Artwork + Live Totals */}
+            <section className="overflow-hidden rounded-3xl border border-edge bg-charcoal shadow-xl">
+              <div className="grid grid-cols-1 md:grid-cols-12 items-stretch">
+                {/* Yuji Artwork Panel */}
+                <div className="relative md:col-span-4 min-h-[190px] sm:min-h-[220px] overflow-hidden border-b md:border-b-0 md:border-r border-edge bg-[#0b0913]">
+                  {!yujiImgFailed ? (
+                    <img
+                      src="/assets/branding/yuji-accent.webp"
+                      alt="Yuji Itadori — Haxtanx-Loader V1.2 Spotlight"
+                      onError={() => setYujiImgFailed(true)}
+                      className="absolute inset-0 h-full w-full object-cover object-center opacity-90"
+                    />
+                  ) : (
+                    <div className="absolute inset-0 bg-gradient-to-br from-purple-950 to-obsidian flex items-center justify-center">
+                      <Activity className="h-12 w-12 text-violet-400/30" />
+                    </div>
+                  )}
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-charcoal via-charcoal/20 to-transparent md:bg-gradient-to-r md:from-transparent md:to-charcoal/60" />
+                  <div className="relative z-10 flex h-full flex-col justify-end p-5">
+                    <span className="text-[10px] font-mono uppercase tracking-[0.22em] text-violet-200">
+                      Workspace Telemetry
+                    </span>
+                    <p className="mt-1 text-base font-bold text-white drop-shadow">
+                      Live Session Overview
+                    </p>
+                  </div>
+                </div>
+
+                {/* Live Aggregate Metrics */}
+                <div className="md:col-span-8 p-5 sm:p-7 flex flex-col justify-center">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
+                    <div>
+                      <h2 className="text-base sm:text-lg font-bold text-white">
+                        Operational Snapshot
+                      </h2>
+                      <p className="text-xs text-zinc-400">
+                        Aggregated directly from your persisted bot profiles.
+                      </p>
+                    </div>
+                    <span className="rounded-lg border border-edge-strong bg-surface px-2.5 py-1 font-mono text-[11px] text-violet-300">
+                      {onlineCount}/{sessions.length} Online
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                    <div className="rounded-2xl border border-edge bg-obsidian/70 p-4">
+                      <div className="flex items-center justify-between text-zinc-500">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider">Profiles</span>
+                        <Bot className="h-4 w-4 text-violet-400" />
+                      </div>
+                      <p className="mt-2 font-display text-2xl font-bold text-white">
+                        {sessions.length}
+                      </p>
+                    </div>
+
+                    <div className="rounded-2xl border border-edge bg-obsidian/70 p-4">
+                      <div className="flex items-center justify-between text-zinc-500">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider">Online</span>
+                        <Wifi className="h-4 w-4 text-emerald-400" />
+                      </div>
+                      <p className="mt-2 font-display text-2xl font-bold text-emerald-300">
+                        {onlineCount}
+                      </p>
+                    </div>
+
+                    <div className="rounded-2xl border border-edge bg-obsidian/70 p-4">
+                      <div className="flex items-center justify-between text-zinc-500">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider">Messages</span>
+                        <MessageSquare className="h-4 w-4 text-violet-300" />
+                      </div>
+                      <p className="mt-2 font-display text-2xl font-bold text-white">
+                        {totalMsgs}
+                      </p>
+                    </div>
+
+                    <div className="rounded-2xl border border-edge bg-obsidian/70 p-4">
+                      <div className="flex items-center justify-between text-zinc-500">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider">Commands</span>
+                        <Command className="h-4 w-4 text-fuchsia-300" />
+                      </div>
+                      <p className="mt-2 font-display text-2xl font-bold text-white">
+                        {totalCmds}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Sessions Grid */}
+            <section>
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-lg font-bold text-white">Bot Profiles</h2>
+                  <p className="text-xs text-zinc-400">
+                    Select any profile to manage pairing, live terminal logs, and automation settings.
+                  </p>
+                </div>
+                <span className="rounded-lg border border-edge bg-charcoal px-2.5 py-1 font-mono text-[11px] text-zinc-300">
+                  {sessions.length} total
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+                {sessions.map((sess) => {
+                  const isOnline = sess.status === 'Connected';
+                  const isPending = sess.status === 'Connecting';
+                  const isError = sess.status === 'Error';
+
+                  return (
+                    <motion.article
+                      layout
+                      key={sess.id}
+                      className="group flex flex-col justify-between rounded-2xl border border-edge bg-charcoal p-5 shadow-xl transition-all hover:border-violet-500/50 hover:bg-surface"
+                    >
+                      <div>
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div
+                              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                                isOnline
+                                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                                  : isPending
+                                  ? 'border-violet-500/35 bg-violet-500/15 text-violet-300'
+                                  : isError
+                                  ? 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                                  : 'border-edge bg-obsidian text-zinc-400 group-hover:border-violet-500/40 group-hover:text-violet-300'
+                              }`}
+                            >
+                              <Bot className="h-5 w-5" />
+                            </div>
+                            <div className="min-w-0">
+                              <h3 className="truncate text-sm font-bold text-white group-hover:text-violet-200 transition-colors">
+                                {sess.name}
+                              </h3>
+                              <p className="truncate font-mono text-[10px] text-zinc-500">
+                                {sess.id}
+                              </p>
+                            </div>
+                          </div>
+
+                          <span
+                            className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1 text-[10px] font-semibold ${
+                              isOnline
+                                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                                : isPending
+                                ? 'border-violet-500/35 bg-violet-500/15 text-violet-200'
+                                : isError
+                                ? 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                                : 'border-edge bg-obsidian text-zinc-400'
+                            }`}
+                          >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                isOnline
+                                  ? 'bg-emerald-400'
+                                  : isPending
+                                  ? 'bg-violet-400 animate-pulse'
+                                  : isError
+                                  ? 'bg-rose-400'
+                                  : 'bg-zinc-600'
+                              }`}
+                            />
+                            {sess.status}
+                          </span>
+                        </div>
+
+                        <div className="mt-5 grid grid-cols-3 gap-2 rounded-xl border border-edge bg-obsidian/70 p-3">
+                          <div className="text-center">
+                            <p className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                              Seen
+                            </p>
+                            <p className="mt-0.5 font-mono text-xs font-bold text-zinc-100">
+                              {sess.stats?.msgs || 0}
+                            </p>
+                          </div>
+                          <div className="border-x border-edge text-center">
+                            <p className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                              Replied
+                            </p>
+                            <p className="mt-0.5 font-mono text-xs font-bold text-zinc-100">
+                              {sess.stats?.replies || 0}
+                            </p>
+                          </div>
+                          <div className="text-center">
+                            <p className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                              Mode
+                            </p>
+                            <p className="mt-0.5 font-mono text-xs font-bold uppercase text-violet-300">
+                              {sess.botMode}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSessionId(sess.id)}
+                        className="mt-4 h-10 w-full rounded-xl border border-edge-strong bg-surface hover:border-violet-500 hover:bg-violet-600 text-xs font-semibold text-zinc-200 hover:text-white transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        Open Workspace <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                    </motion.article>
+                  );
+                })}
+
+                {sessions.length === 0 && (
+                  <div className="col-span-full flex flex-col items-center justify-center rounded-3xl border border-dashed border-edge-strong bg-charcoal/60 px-6 py-16 text-center">
+                    <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-violet-500/25 bg-violet-500/10 text-violet-300">
+                      <Bot className="h-7 w-7" />
+                    </div>
+                    <h3 className="text-base font-bold text-white">No Bot Profiles Yet</h3>
+                    <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-zinc-400">
+                      Create your first Haxtanx-Loader V1.2 bot profile to pair a WhatsApp account and start managing automation.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={openCreateModal}
+                      className="mt-5 h-10 rounded-xl bg-violet-600 hover:bg-violet-500 px-5 text-xs font-semibold text-white shadow-lg shadow-violet-950/50 transition-all flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="h-4 w-4" /> Register First Profile
+                    </button>
+                  </div>
+                )}
+              </div>
+            </section>
           </div>
+        )}
+      </main>
 
-        </div>
-      )}
-
-      {/* Create Profile Modal dialog */}
+      {/* Create Profile Modal */}
       <AnimatePresence>
         {showCreateModal && (
-          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex justify-center items-center p-3 sm:p-4 z-50 select-none overflow-y-auto">
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="create-profile-title"
+            onClick={() => {
+              if (!creating) {
+                setShowCreateModal(false);
+                setCreateError(null);
+              }
+            }}
+          >
             <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-[#141414] border border-[#262626] rounded-xl p-5 sm:p-6 shadow-2xl max-w-md w-full max-h-[calc(100dvh-1.5rem)] overflow-y-auto"
+              initial={{ scale: 0.96, opacity: 0, y: 8 }}
+              animate={{ scale: 1, opacity: 1, y: 0 }}
+              exit={{ scale: 0.96, opacity: 0, y: 8 }}
+              transition={{ duration: 0.16 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl border border-edge-strong bg-surface p-6 shadow-2xl shadow-purple-950/50"
             >
-              <h3 className="text-md font-bold text-white mb-2 flex items-center gap-1.5">
-                🤖 Register Bot Profile
-              </h3>
-              <p className="text-xs text-gray-500 mb-5 leading-relaxed font-sans">
-                Enter any Name for bot profile an optional specific ID target inside.
-              </p>
-
-              <form onSubmit={handleCreateSession} className="space-y-4">
+              <div className="flex items-start justify-between gap-3">
                 <div>
-                  <label className="block text-[10px] uppercase font-bold text-gray-400 tracking-wider mb-1.5 font-mono">
-                    Bot Short Name
+                  <h3 id="create-profile-title" className="text-lg font-bold text-white">
+                    Register Bot Profile
+                  </h3>
+                  <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+                    Provide a display name and optional custom identifier for your new WhatsApp session.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close modal"
+                  disabled={creating}
+                  onClick={() => {
+                    setShowCreateModal(false);
+                    setCreateError(null);
+                  }}
+                  className="rounded-lg p-1.5 text-zinc-500 transition-colors hover:bg-surface-elevated hover:text-white cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {createError && (
+                <div
+                  role="alert"
+                  className="mt-4 flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200"
+                >
+                  <AlertCircle className="h-4 w-4 shrink-0 text-rose-400 mt-0.5" />
+                  <span>{createError}</span>
+                </div>
+              )}
+
+              <form onSubmit={handleCreateSession} className="mt-5 space-y-4">
+                <div>
+                  <label
+                    htmlFor="new-bot-name"
+                    className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-zinc-400"
+                  >
+                    Bot Profile Name
                   </label>
                   <input
+                    id="new-bot-name"
                     type="text"
                     required
-                    placeholder="e.g. hamza papa , Haxxxx"
+                    maxLength={80}
+                    placeholder="e.g. Primary Node"
                     value={newBotName}
                     onChange={(e) => setNewBotName(e.target.value)}
-                    className="w-full text-xs bg-[#0A0A0A] border border-[#262626] rounded-lg py-2.5 px-3 text-slate-200 outline-none focus:border-gray-500"
+                    disabled={creating}
+                    className="h-11 w-full rounded-xl border border-edge bg-obsidian px-3.5 text-xs text-white placeholder:text-zinc-600 focus:border-violet-500 disabled:opacity-50"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[10px] uppercase font-bold text-gray-400 tracking-wider mb-1.5 font-mono">
-                    Profile custom ID (Optional)
+                  <label
+                    htmlFor="new-bot-id"
+                    className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-zinc-400"
+                  >
+                    Custom Profile ID <span className="font-normal normal-case text-zinc-500">(optional)</span>
                   </label>
                   <input
+                    id="new-bot-id"
                     type="text"
-                    placeholder="blank for random system generation ID"
+                    maxLength={64}
+                    placeholder="Leave blank to auto-generate"
                     value={newBotId}
                     onChange={(e) => setNewBotId(e.target.value)}
-                    className="w-full text-xs bg-[#0A0A0A] border border-[#262626] rounded-lg py-2.5 px-3 text-slate-200 outline-none focus:border-gray-500"
+                    disabled={creating}
+                    className="h-11 w-full rounded-xl border border-edge bg-obsidian px-3.5 font-mono text-xs text-white placeholder:text-zinc-600 focus:border-violet-500 disabled:opacity-50"
                   />
                 </div>
 
-                <div className="flex justify-end gap-2.5 pt-4 border-t border-[#262626] mt-6 font-sans">
+                <div className="mt-6 flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 border-t border-edge pt-4">
                   <button
                     type="button"
-                    onClick={() => setShowCreateModal(false)}
-                    className="h-9 px-4 bg-[#0A0A0A] border border-[#262626] hover:bg-[#262626] hover:text-white transition-all text-slate-400 rounded-lg text-xs font-semibold cursor-pointer"
+                    disabled={creating}
+                    onClick={() => {
+                      setShowCreateModal(false);
+                      setCreateError(null);
+                    }}
+                    className="h-10 rounded-xl border border-edge bg-charcoal px-4 text-xs font-semibold text-zinc-300 transition-colors hover:bg-surface-elevated hover:text-white cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={creating}
-                    className="h-9 px-5 bg-[#25D366] hover:bg-opacity-95 text-black rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer"
+                    className="h-10 rounded-xl bg-violet-600 hover:bg-violet-500 px-5 text-xs font-bold text-white shadow-lg shadow-violet-950/50 transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
                   >
                     {creating ? (
-                      <span className="w-4 h-4 border-2 border-black/25 border-t-black rounded-full animate-spin" />
+                      <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" />
                     ) : (
-                      'Initialize Configuration'
+                      'Initialize Profile'
                     )}
                   </button>
                 </div>
@@ -355,14 +703,18 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Persistent global footer */}
-      <footer className="py-6 mt-16 bg-[#0A0A0A] border-t border-[#262626] text-center text-xs text-gray-500 font-mono">
-        <div className="flex justify-center items-center gap-1.5 mb-1 text-slate-400 select-none">
-          <ShieldCheck className="w-3.5 h-3.5 text-[#25D366]" /> A lightweight Server Loader bot for whatsapp 
+      {/* Footer */}
+      <footer className="mt-12 border-t border-edge bg-charcoal/50 py-6 text-center">
+        <div className="mx-auto flex max-w-7xl flex-col sm:flex-row items-center justify-between gap-2 px-4 sm:px-6 text-xs text-zinc-500">
+          <div className="flex items-center gap-2 text-zinc-400">
+            <ShieldCheck className="h-4 w-4 text-violet-400" />
+            <span>Haxtanx-Loader V1.2</span>
+          </div>
+          <p className="font-mono text-[11px] text-zinc-500">
+            Multi-session WhatsApp bot management workspace
+          </p>
         </div>
-        Powered by Daddy Hamza⚡
       </footer>
-
     </div>
   );
 }

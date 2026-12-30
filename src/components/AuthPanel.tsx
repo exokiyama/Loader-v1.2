@@ -1,6 +1,15 @@
 import React, { useState } from 'react';
 import { api } from '../lib/api';
-import { Bot, LogIn, ShieldAlert, AlertCircle, UserPlus, KeyRound, Mail, User } from 'lucide-react';
+import {
+  AlertCircle,
+  KeyRound,
+  LogIn,
+  Mail,
+  ShieldCheck,
+  User,
+  UserPlus,
+  Bot
+} from 'lucide-react';
 
 interface AuthPanelProps {
   onAuthSuccess: () => void;
@@ -9,6 +18,7 @@ interface AuthPanelProps {
 export const AuthPanel: React.FC<AuthPanelProps> = ({ onAuthSuccess }) => {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [heroImgFailed, setHeroImgFailed] = useState(false);
 
   const [isRegister, setIsRegister] = useState(false);
   const [username, setUsername] = useState('');
@@ -31,7 +41,7 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({ onAuthSuccess }) => {
       }
     } else {
       if (!usernameOrEmail.trim() || !password) {
-        setErrorMsg('Please populate all inputs.');
+        setErrorMsg('Please enter your username/email and password.');
         return;
       }
     }
@@ -61,162 +71,238 @@ export const AuthPanel: React.FC<AuthPanelProps> = ({ onAuthSuccess }) => {
   };
 
   return (
-    <div className="min-h-screen bg-[#0A0A0A] flex flex-col justify-center items-center p-4 sm:p-6 select-none relative overflow-hidden">
-      {/* Decorative gradient accents */}
-      <div className="absolute top-0 left-0 w-96 h-96 bg-[#25D366]/5 rounded-full blur-3xl pointer-events-none" />
-      <div className="absolute bottom-0 right-0 w-96 h-96 bg-[#25D366]/5 rounded-full blur-3xl pointer-events-none" />
+    <div className="min-h-screen bg-obsidian text-[#ece9f6] flex items-center justify-center p-4 sm:p-6 relative overflow-hidden">
+      {/* Ambient purple glow */}
+      <div className="pointer-events-none fixed -top-40 -left-40 h-[520px] w-[520px] rounded-full bg-violet-700/15 blur-[120px]" />
+      <div className="pointer-events-none fixed -bottom-40 -right-40 h-[520px] w-[520px] rounded-full bg-purple-900/20 blur-[120px]" />
 
-      <div className="max-w-md w-full max-h-[calc(100dvh-2rem)] overflow-y-auto bg-[#141414] border border-[#262626] rounded-xl p-5 sm:p-8 shadow-2xl relative z-10">
-        {/* App Branding */}
-        <div className="flex flex-col items-center text-center">
-          <div className="w-full h-36 sm:h-40 rounded-xl overflow-hidden relative border border-red-400/20 mb-5">
-            <img src="/assets/branding/yuji-accent.webp" alt="Yuji Itadori — Haxtanx Loader V1.2" className="absolute inset-0 w-full h-full object-cover object-center opacity-70" />
-            <div className="absolute inset-0 bg-gradient-to-r from-[#09080d]/95 via-[#09080d]/70 to-[#09080d]/10" />
-            <div className="relative z-10 h-full flex flex-col justify-center items-start px-5 text-left">
-              <span className="text-[9px] uppercase tracking-[0.25em] font-bold text-red-300">Connection Engine</span>
-              <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white mt-1">HAXTANX LOADER</h1>
-              <span className="text-[10px] text-zinc-300 font-mono mt-1">VERSION 1.2</span>
-            </div>
-          </div>
-          <p className="text-xs text-slate-400 max-w-sm mb-6 leading-relaxed">
-            Sign in with your account credentials.
-          </p>
-        </div>
-
-        {/* Tab switchers */}
-        <div className="grid grid-cols-2 bg-[#0A0A0A] border border-[#262626] p-1 rounded-lg mb-6 font-sans">
-          <button
-            type="button"
-            onClick={() => { setIsRegister(false); setErrorMsg(null); }}
-            className={`py-2 text-xs font-bold rounded-md transition-all cursor-pointer ${
-              !isRegister ? 'bg-[#25D366] text-black shadow-md' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            Sign In
-          </button>
-          <button
-            type="button"
-            onClick={() => { setIsRegister(true); setErrorMsg(null); }}
-            className={`py-2 text-xs font-bold rounded-md transition-all cursor-pointer ${
-              isRegister ? 'bg-[#25D366] text-black shadow-md' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            Create Account
-          </button>
-        </div>
-
-        {errorMsg && (
-          <div className="bg-red-500/10 border border-red-500/20 rounded-xl p-4 text-xs text-red-400 mb-5 flex gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <div>
-              <p className="font-semibold text-white">Authentication Notice</p>
-              <p className="mt-1 leading-relaxed text-[11px]">{errorMsg}</p>
-            </div>
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {isRegister ? (
-            <>
-              <div>
-                <label className="block text-[10px] text-gray-400 uppercase tracking-wider font-semibold mb-1.5 font-sans">
-                  Username
-                </label>
-                <div className="relative">
-                  <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                  <input
-                    type="text"
-                    autoComplete="username"
-                    placeholder="Choose a username (3-32 chars)"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    disabled={loading}
-                    className="w-full h-10 pl-10 pr-3 bg-[#0A0A0A] border border-[#262626] rounded-lg text-xs text-white focus:border-[#25D366] focus:outline-none transition-all placeholder:text-gray-600 disabled:opacity-50"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[10px] text-gray-400 uppercase tracking-wider font-semibold mb-1.5 font-sans">
-                  Email Address
-                </label>
-                <div className="relative">
-                  <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                  <input
-                    type="email"
-                    autoComplete="email"
-                    placeholder="you@example.com"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    disabled={loading}
-                    className="w-full h-10 pl-10 pr-3 bg-[#0A0A0A] border border-[#262626] rounded-lg text-xs text-white focus:border-[#25D366] focus:outline-none transition-all placeholder:text-gray-600 disabled:opacity-50"
-                  />
-                </div>
-              </div>
-            </>
+      <div className="relative z-10 w-full max-w-4xl overflow-hidden rounded-3xl border border-edge bg-charcoal shadow-2xl shadow-purple-950/30 grid grid-cols-1 md:grid-cols-12">
+        {/* Visual Artwork Column — Yuji Itadori */}
+        <div className="relative md:col-span-6 min-h-[220px] sm:min-h-[260px] md:min-h-[540px] bg-[#0b0913] overflow-hidden border-b md:border-b-0 md:border-r border-edge flex flex-col justify-between p-6 sm:p-8">
+          {!heroImgFailed ? (
+            <img
+              src="/assets/branding/yuji-accent.webp"
+              alt="Yuji Itadori — Haxtanx-Loader V1.2"
+              onError={() => setHeroImgFailed(true)}
+              className="absolute inset-0 h-full w-full object-cover object-center opacity-80 transition-transform duration-700"
+            />
           ) : (
+            <div className="absolute inset-0 bg-gradient-to-br from-violet-950 via-[#0d0a18] to-black flex items-center justify-center">
+              <Bot className="h-20 w-20 text-violet-500/30" />
+            </div>
+          )}
+
+          {/* Balanced readability scrim */}
+          <div className="absolute inset-0 bg-gradient-to-t from-[#07060b] via-[#07060b]/45 to-[#07060b]/55" />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#07060b]/70 via-transparent to-violet-950/30" />
+
+          <div className="relative z-10 flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-violet-400/35 bg-violet-500/15 text-violet-200 backdrop-blur-md">
+              <Bot className="h-4 w-4" />
+            </div>
             <div>
-              <label className="block text-[10px] text-gray-400 uppercase tracking-wider font-semibold mb-1.5 font-sans">
-                Username or Email
-              </label>
-              <div className="relative">
-                <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                <input
-                  type="text"
-                  autoComplete="username"
-                  placeholder="username or your email"
-                  value={usernameOrEmail}
-                  onChange={(e) => setUsernameOrEmail(e.target.value)}
-                  disabled={loading}
-                  className="w-full h-10 pl-10 pr-3 bg-[#0A0A0A] border border-[#262626] rounded-lg text-xs text-white focus:border-[#25D366] focus:outline-none transition-all placeholder:text-gray-600 disabled:opacity-50"
-                />
+              <p className="text-sm font-bold tracking-tight text-white">Haxtanx-Loader</p>
+              <p className="text-[10px] font-mono uppercase tracking-[0.22em] text-violet-300">Version 1.2</p>
+            </div>
+          </div>
+
+          <div className="relative z-10 mt-10">
+            <p className="text-[10px] font-mono uppercase tracking-[0.26em] text-violet-300/90">
+              Multi-Session Workspace
+            </p>
+            <h1 className="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-white leading-tight">
+              Control every WhatsApp node from one console.
+            </h1>
+            <p className="mt-2.5 max-w-sm text-xs sm:text-sm leading-relaxed text-zinc-300/90">
+              Pair devices via QR or code, stream live logs, tune automation parameters, and manage templates securely.
+            </p>
+          </div>
+        </div>
+
+        {/* Form Column */}
+        <div className="md:col-span-6 p-6 sm:p-8 lg:p-10 flex flex-col justify-center bg-charcoal">
+          <div className="mb-6">
+            <h2 className="text-xl font-bold text-white tracking-tight">
+              {isRegister ? 'Create your account' : 'Welcome back'}
+            </h2>
+            <p className="mt-1 text-xs text-zinc-400">
+              {isRegister
+                ? 'Register credentials to provision your Haxtanx-Loader V1.2 workspace.'
+                : 'Sign in with your account credentials to continue.'}
+            </p>
+          </div>
+
+          {/* Auth mode switcher */}
+          <div
+            className="grid grid-cols-2 rounded-xl border border-edge bg-obsidian p-1 mb-6"
+            role="tablist"
+            aria-label="Authentication mode"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!isRegister}
+              onClick={() => {
+                setIsRegister(false);
+                setErrorMsg(null);
+              }}
+              className={`rounded-lg py-2.5 text-xs font-semibold transition-all cursor-pointer ${
+                !isRegister
+                  ? 'bg-violet-600 text-white shadow-md shadow-violet-950/60'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={isRegister}
+              onClick={() => {
+                setIsRegister(true);
+                setErrorMsg(null);
+              }}
+              className={`rounded-lg py-2.5 text-xs font-semibold transition-all cursor-pointer ${
+                isRegister
+                  ? 'bg-violet-600 text-white shadow-md shadow-violet-950/60'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              Create Account
+            </button>
+          </div>
+
+          {errorMsg && (
+            <div
+              role="alert"
+              className="mb-5 flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3.5 text-xs text-rose-200"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-400 mt-0.5" />
+              <div>
+                <p className="font-semibold text-white">Authentication Error</p>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-rose-200/90">{errorMsg}</p>
               </div>
             </div>
           )}
 
-          <div>
-            <label className="block text-[10px] text-gray-400 uppercase tracking-wider font-semibold mb-1.5 font-sans">
-              Password
-            </label>
-            <div className="relative">
-              <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-              <input
-                type="password"
-                autoComplete={isRegister ? 'new-password' : 'current-password'}
-                placeholder={isRegister ? 'Minimum 8 characters' : 'Enter Your Password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                disabled={loading}
-                className="w-full h-10 pl-10 pr-3 bg-[#0A0A0A] border border-[#262626] rounded-lg text-xs text-white focus:border-[#25D366] focus:outline-none transition-all placeholder:text-gray-600 disabled:opacity-50"
-              />
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full h-11 bg-[#25D366] hover:bg-opacity-90 text-black font-bold text-xs rounded-lg transition-all active:scale-[0.98] disabled:opacity-50 flex items-center justify-center gap-1.5 cursor-pointer mt-2"
-          >
-            {loading ? (
-              <span className="w-4 h-4 border-2 border-black/30 border-t-black rounded-full animate-spin" />
-            ) : isRegister ? (
+          <form onSubmit={handleSubmit} className="space-y-4">
+            {isRegister ? (
               <>
-                <UserPlus className="w-4 h-4 text-black" /> Create Account
+                <div>
+                  <label
+                    htmlFor="auth-username"
+                    className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-zinc-400"
+                  >
+                    Username
+                  </label>
+                  <div className="relative">
+                    <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+                    <input
+                      id="auth-username"
+                      type="text"
+                      autoComplete="username"
+                      placeholder="3–32 characters"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      disabled={loading}
+                      className="h-11 w-full rounded-xl border border-edge bg-obsidian pl-10 pr-3.5 text-xs text-white placeholder:text-zinc-600 transition-colors focus:border-violet-500 disabled:opacity-50"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="auth-email"
+                    className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-zinc-400"
+                  >
+                    Email Address
+                  </label>
+                  <div className="relative">
+                    <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+                    <input
+                      id="auth-email"
+                      type="email"
+                      autoComplete="email"
+                      placeholder="you@example.com"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      disabled={loading}
+                      className="h-11 w-full rounded-xl border border-edge bg-obsidian pl-10 pr-3.5 text-xs text-white placeholder:text-zinc-600 transition-colors focus:border-violet-500 disabled:opacity-50"
+                    />
+                  </div>
+                </div>
               </>
             ) : (
-              <>
-                <LogIn className="w-4 h-4 text-black" /> Secure Sign-In
-              </>
+              <div>
+                <label
+                  htmlFor="auth-identifier"
+                  className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-zinc-400"
+                >
+                  Username or Email
+                </label>
+                <div className="relative">
+                  <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+                  <input
+                    id="auth-identifier"
+                    type="text"
+                    autoComplete="username"
+                    placeholder="username or email address"
+                    value={usernameOrEmail}
+                    onChange={(e) => setUsernameOrEmail(e.target.value)}
+                    disabled={loading}
+                    className="h-11 w-full rounded-xl border border-edge bg-obsidian pl-10 pr-3.5 text-xs text-white placeholder:text-zinc-600 transition-colors focus:border-violet-500 disabled:opacity-50"
+                  />
+                </div>
+              </div>
             )}
-          </button>
-        </form>
 
-        {/* Security footer notice */}
-        <div className="mt-8 pt-5 border-t border-[#262626] flex items-start gap-2.5 text-[10px] text-gray-500 leading-relaxed font-sans">
-          <ShieldAlert className="w-4 h-4 shrink-0 text-gray-600 mt-0.5" />
-          <p>
-            Authorized access only. Sessions are protected with HTTP-only cookies and CSRF verification.
-          </p>
+            <div>
+              <label
+                htmlFor="auth-password"
+                className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-zinc-400"
+              >
+                Password
+              </label>
+              <div className="relative">
+                <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+                <input
+                  id="auth-password"
+                  type="password"
+                  autoComplete={isRegister ? 'new-password' : 'current-password'}
+                  placeholder={isRegister ? 'Minimum 8 characters' : 'Enter your password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  disabled={loading}
+                  className="h-11 w-full rounded-xl border border-edge bg-obsidian pl-10 pr-3.5 text-xs text-white placeholder:text-zinc-600 transition-colors focus:border-violet-500 disabled:opacity-50"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="mt-2 h-11 w-full rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold shadow-lg shadow-violet-950/60 transition-all active:scale-[0.99] disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
+            >
+              {loading ? (
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+              ) : isRegister ? (
+                <>
+                  <UserPlus className="h-4 w-4" /> Create Account
+                </>
+              ) : (
+                <>
+                  <LogIn className="h-4 w-4" /> Sign In to Workspace
+                </>
+              )}
+            </button>
+          </form>
+
+          <div className="mt-7 flex items-start gap-2.5 border-t border-edge pt-4 text-[11px] leading-relaxed text-zinc-500">
+            <ShieldCheck className="h-4 w-4 shrink-0 text-violet-400 mt-0.5" />
+            <p>
+              Protected by HTTP-only session cookies, CSRF token verification, and rate-limited authentication.
+            </p>
+          </div>
         </div>
       </div>
     </div>

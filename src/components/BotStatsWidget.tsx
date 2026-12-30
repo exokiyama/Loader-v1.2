@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { BotSession } from '../types';
-import { MessageSquare, RefreshCw, Command, Clock, Power, ShieldAlert } from 'lucide-react';
+import { MessageSquare, RefreshCw, Command, Clock } from 'lucide-react';
 
 interface BotStatsWidgetProps {
   session: BotSession;
@@ -17,69 +17,68 @@ export const BotStatsWidget: React.FC<BotStatsWidgetProps> = ({ session }) => {
     }
 
     const calcUptime = () => {
-      const diffMs = Date.now() - start;
+      const diffMs = Math.max(0, Date.now() - start);
       const diffSeconds = Math.floor(diffMs / 1000);
       const hours = Math.floor(diffSeconds / 3600);
       const mins = Math.floor((diffSeconds % 3600) / 60);
-      if (hours > 0) {
-        setSessionUptime(`${hours}h ${mins}m`);
-      } else {
-        setSessionUptime(`${mins}m`);
-      }
+      setSessionUptime(hours > 0 ? `${hours}h ${mins}m` : `${mins}m`);
     };
 
     calcUptime();
-    const interval = setInterval(calcUptime, 30000); // 30s
-    return () => clearInterval(interval);
+    const interval = window.setInterval(calcUptime, 30000);
+    return () => window.clearInterval(interval);
   }, [session.stats?.start, session.status]);
 
+  const cards = [
+    {
+      label: 'Messages Processed',
+      value: session.stats?.msgs || 0,
+      icon: MessageSquare,
+      iconClass: 'border-violet-500/30 bg-violet-500/10 text-violet-300'
+    },
+    {
+      label: 'Auto-Replies',
+      value: session.stats?.replies || 0,
+      icon: RefreshCw,
+      iconClass: 'border-purple-500/30 bg-purple-500/10 text-purple-300'
+    },
+    {
+      label: 'Commands Executed',
+      value: session.stats?.cmds || 0,
+      icon: Command,
+      iconClass: 'border-fuchsia-500/30 bg-fuchsia-500/10 text-fuchsia-300'
+    },
+    {
+      label: 'Session Uptime',
+      value: sessionUptime,
+      icon: Clock,
+      iconClass: 'border-edge-strong bg-obsidian text-zinc-300'
+    }
+  ];
+
   return (
-    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-      
-      {/* 1. Messages seen */}
-      <div className="bg-[#141414] border border-[#262626] rounded-xl p-4 flex items-center gap-4">
-        <div className="w-10 h-10 bg-[#25D366]/10 border border-[#25D366]/20 rounded-lg flex items-center justify-center text-[#25D366]">
-          <MessageSquare className="w-5 h-5" />
-        </div>
-        <div>
-          <p className="text-[10px] uppercase font-semibold text-gray-500 tracking-wider">Messages Processed</p>
-          <p className="text-xl font-bold text-white mt-0.5">{session.stats?.msgs || 0}</p>
-        </div>
-      </div>
-
-      {/* 2. Replies sent */}
-      <div className="bg-[#141414] border border-[#262626] rounded-xl p-4 flex items-center gap-4">
-        <div className="w-10 h-10 bg-[#25D366]/15 border border-[#25D366]/30 rounded-lg flex items-center justify-center text-[#25D366]">
-          <RefreshCw className="w-5 h-5" />
-        </div>
-        <div>
-          <p className="text-[10px] uppercase font-semibold text-gray-500 tracking-wider">Auto-Replies</p>
-          <p className="text-xl font-bold text-white mt-0.5">{session.stats?.replies || 0}</p>
-        </div>
-      </div>
-
-      {/* 3. Commands processed */}
-      <div className="bg-[#141414] border border-[#262626] rounded-xl p-4 flex items-center gap-4">
-        <div className="w-10 h-10 bg-fuchsia-500/10 border border-fuchsia-500/20 rounded-lg flex items-center justify-center text-fuchsia-400">
-          <Command className="w-5 h-5" />
-        </div>
-        <div>
-          <p className="text-[10px] uppercase font-semibold text-gray-500 tracking-wider">Console Commands</p>
-          <p className="text-xl font-bold text-white mt-0.5">{session.stats?.cmds || 0}</p>
-        </div>
-      </div>
-
-      {/* 4. Active session duration */}
-      <div className="bg-[#141414] border border-[#262626] rounded-xl p-4 flex items-center gap-4">
-        <div className="w-10 h-10 bg-zinc-800/60 border border-zinc-700/50 rounded-lg flex items-center justify-center text-gray-300">
-          <Clock className="w-5 h-5" />
-        </div>
-        <div>
-          <p className="text-[10px] uppercase font-semibold text-gray-500 tracking-wider">Device Uptime</p>
-          <p className="text-xl font-bold text-white mt-0.5">{sessionUptime}</p>
-        </div>
-      </div>
-
+    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      {cards.map((card) => {
+        const Icon = card.icon;
+        return (
+          <div
+            key={card.label}
+            className="rounded-2xl border border-edge bg-charcoal p-4 sm:p-5 flex items-center gap-3.5 shadow-lg transition-colors hover:border-edge-strong"
+          >
+            <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border ${card.iconClass}`}>
+              <Icon className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="truncate text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                {card.label}
+              </p>
+              <p className="mt-0.5 font-display text-xl sm:text-2xl font-bold text-white">
+                {card.value}
+              </p>
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 };
