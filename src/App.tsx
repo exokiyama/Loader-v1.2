@@ -221,6 +221,10 @@ export default function App() {
   const onlineCount = sessions.filter((s) => s.status === 'Connected').length;
   const totalMsgs = sessions.reduce((acc, s) => acc + (s.stats?.msgs || 0), 0);
   const totalCmds = sessions.reduce((acc, s) => acc + (s.stats?.cmds || 0), 0);
+  const totalReplies = sessions.reduce((acc, s) => acc + (s.stats?.replies || 0), 0);
+  const connectingCount = sessions.filter((s) => s.status === 'Connecting').length;
+  const disconnectedCount = sessions.filter((s) => s.status === 'Disconnected').length;
+  const errorCount = sessions.filter((s) => s.status === 'Error').length;
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredSessions = useMemo(() => {
@@ -498,11 +502,11 @@ export default function App() {
 
                     <div className="border-l border-edge lg:border-l-0 p-4 sm:p-5">
                       <div className="flex items-center justify-between text-zinc-400">
-                        <span className="text-[10px] font-semibold uppercase tracking-wider">Commands</span>
-                        <Command className="h-4 w-4 text-fuchsia-300" />
+                        <span className="text-[10px] font-semibold uppercase tracking-wider">Auto-Replies</span>
+                        <Activity className="h-4 w-4 text-fuchsia-300" />
                       </div>
                       <p className="mt-2 font-display text-2xl font-bold text-white tabular-nums">
-                        {isInitialLoading ? '—' : totalCmds}
+                        {isInitialLoading ? '—' : totalReplies}
                       </p>
                     </div>
                   </div>
