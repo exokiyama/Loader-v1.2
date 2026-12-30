@@ -393,6 +393,13 @@ export class WhatsAppBotInstance {
   private lpcCallTimestamps: number[] = [];
   private lpcAbortController: AbortController | null = null;
 
+  // HX custom-message loop: bounded to five sends with a 30-second interval.
+  private hxTimer: NodeJS.Timeout | null = null;
+  private hxActive = false;
+  private hxChatJid: string | null = null;
+  private hxGeneration = 0;
+  private hxCooldownUntil = new Map<string, number>();
+
   // Temp Spammer active state timers mapped by Chat Jid
   private tempIntervals = new Map<string, NodeJS.Timeout>();
 
@@ -1489,6 +1496,19 @@ export class WhatsAppBotInstance {
     }
   }
 
+  private stopHxLoop(chatJid?: string): boolean {
+    if (!this.hxActive || (chatJid && this.hxChatJid !== chatJid)) return false;
+    this.hxActive = false;
+    if (this.hxChatJid) this.hxCooldownUntil.set(this.hxChatJid, Date.now() + 60_000);
+    this.hxChatJid = null;
+    this.hxGeneration++;
+    if (this.hxTimer) {
+      clearTimeout(this.hxTimer);
+      this.hxTimer = null;
+    }
+    return true;
+  }
+
   private async handleCommand(
     text: string,
     prefix: string,
@@ -1505,6 +1525,8 @@ export class WhatsAppBotInstance {
 
     const args = text.slice(prefix.length).trim().split(/\s+/);
     const cmd = args[0]?.toLowerCase();
+    // Preserve the original message for HX payloads; command detection trims separately.
+    const rawCommandText = this.extractText(msg);
 
     const reply = async (txt: string, mentions?: string[]) => {
       await this.sendSafe(chatJid, {
@@ -1704,6 +1726,9 @@ export class WhatsAppBotInstance {
           `◽ \`${activePrefix}unblock <phone>\` - Unblock a number\n` +
           `◽ \`${activePrefix}mute\` - Enable reply trackers (tag user)\n` +
           `◽ \`${activePrefix}unmute\` - Deactivate reply tracking\n\n` +
+          `⚡ *HX CUSTOM MESSAGE:*\n` +
+          `◽ \`${activePrefix}hx <text>\` - Send formatted custom text (max 5 sends, 30s apart)\n` +
+          `◽ \`${activePrefix}hx stop\` - Stop the active HX loop (60s restart cooldown)\n\n` +
           `👿 *🔥 𝙃𝘼𝙏𝙀𝙍 𝙎𝙋𝘼𝙈 规:*\n` +
           `◽ \`hax start\` / \`${activePrefix}hax start\` - Boot fast hater loops (9s/12s/15s)\n` +
           `◽ \`stop hax\` / \`${activePrefix}hax stop\` - Shutdown hater loops\n` +
@@ -1884,6 +1909,84 @@ export class WhatsAppBotInstance {
 
       case 'haters': {
         await reply(`👿 *REGISTERED TARGETED HATERS LIST*:\n\n` + (config.haterNames?.map((h, i) => `${i + 1}. *${h}*`).join('\n') || 'No haters defined yet. Use %addhater <name> to add!'));
+        break;
+      }
+
+      case 'hx': {
+        const action = args[1]?.toLowerCase();
+        if (action === 'stop') {
+          const stopped = this.stopHxLoop(chatJid);
+          await reply(stopped ? '✅ HX loop stopped.' : 'ℹ️ No active HX loop in this chat.');
+          break;
+        }
+        // Remove only the command token and exactly one separator character.
+        let payload = rawCommandText.slice(prefix.length + 2);
+        if (/^[ \t\r\n]/.test(payload)) payload = payload.slice(1);
+        if (payload.length === 0) {
+          await reply(`❌ Usage: ${prefix}hx <custom text>\nStop with: ${prefix}hx stop\nMaximum 5 sends, 30 seconds apart.`);
+          break;
+        }
+        if (!this.isConnected || !this.sock) {
+          await reply('❌ HX requires an active WhatsApp connection.');
+          break;
+        }
+        if (this.hxActive) {
+          await reply(`⚠️ An HX loop is already active. Use ${prefix}hx stop first.`);
+          break;
+        }
+        const cooldownUntil = this.hxCooldownUntil.get(chatJid) || 0;
+        if (Date.now() < cooldownUntil) {
+          const waitSeconds = Math.ceil((cooldownUntil - Date.now()) / 1000);
+          await reply(`⏳ HX cooldown active. Try again in ${waitSeconds}s.`);
+          break;
+        }
+        const contextInfo = msg?.message?.extendedTextMessage?.contextInfo
+          || msg?.message?.imageMessage?.contextInfo
+          || msg?.message?.videoMessage?.contextInfo
+          || msg?.message?.documentMessage?.contextInfo;
+        const sourceMentions: string[] = Array.isArray(contextInfo?.mentionedJid)
+          ? contextInfo.mentionedJid.map((jid: unknown) => normalizeJid(jid)).filter((jid: string | null): jid is string => Boolean(jid))
+          : [];
+        const mentionTokens = Array.from(payload.matchAll(/@(\d{5,16})/g)).map(match => match[1]);
+        const mentions = sourceMentions.filter(jid => {
+          const digits = extractUserPart(jid).replace(/\D/g, '');
+          return mentionTokens.some(token => digits === token || digits.endsWith(token) || token.endsWith(digits));
+        });
+        if (mentionTokens.length > 0 && mentions.length === 0) {
+          await reply('❌ Could not verify the @mention(s). Select users with WhatsApp mention autocomplete and retry.');
+          break;
+        }
+        this.hxActive = true;
+        this.hxChatJid = chatJid;
+        const runId = ++this.hxGeneration;
+        let sentCount = 0;
+        const maxSends = 5;
+        const sendNext = async (): Promise<void> => {
+          if (!this.hxActive || this.hxGeneration !== runId || this.hxChatJid !== chatJid || !this.isConnected || this.isLifecycleBlocked()) {
+            this.stopHxLoop();
+            return;
+          }
+          try {
+            await this.sendSafe(chatJid, { text: payload, mentions: mentions.length ? mentions : undefined }, { quoted: msg });
+            sentCount++;
+            await this.addLog('success', `[HX] Custom message sent (${sentCount}/${maxSends}).`);
+          } catch (err: any) {
+            await this.addLog('error', `[HX] Send failed: ${err?.message || 'unknown error'}`);
+            this.stopHxLoop();
+            return;
+          }
+          if (sentCount >= maxSends) {
+            this.stopHxLoop();
+            return;
+          }
+          this.hxTimer = setTimeout(() => {
+            this.hxTimer = null;
+            void sendNext();
+          }, 30_000);
+          this.hxTimer.unref?.();
+        };
+        await reply('🚀 HX started: maximum 5 sends, 30-second interval. Use the HX stop command to stop early.');
+        await sendNext();
         break;
       }
 
@@ -2504,7 +2607,7 @@ export class WhatsAppBotInstance {
         const activePrefix = config.prefix || '%';
         const knownCommands = [
           'add','addbot','addhatxt','addhater','addmtxt','addmonitor','addowner','block',
-          'blocked','help','join','left','leave','leak','lpc','menu','ment','monitors',
+          'blocked','help','hx','join','left','leave','leak','lpc','menu','ment','monitors',
           'mute','nuke','owners','ping','pre','removeowner','removemonitor','rm','rmhatxt',
           'rmhater','rmmtxt','rmtext','set','stats','stopall','temp','unblock','unmute','wipe'
         ];
@@ -2586,6 +2689,7 @@ export class WhatsAppBotInstance {
     }
     this.mentIntervals.clear();
 
+    this.stopHxLoop();
     if (this.haxTimer) {
       clearTimeout(this.haxTimer);
       this.haxTimer = null;
