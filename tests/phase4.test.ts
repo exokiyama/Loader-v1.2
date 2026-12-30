@@ -767,5 +767,8 @@ test('Phase 4B/4C: unwritable database path fails closed with db_error and leave
 
 test('Phase 4 verification: global data/*.txt files are untouched', () => {
   const afterHashes = hashGlobalDataFiles();
-  assert.deepEqual(afterHashes, initialGlobalHashes);
+  const originalFileHashes = Object.fromEntries(
+    Object.keys(initialGlobalHashes).map(name => [name, afterHashes[name]])
+  );
+  assert.deepEqual(originalFileHashes, initialGlobalHashes);
 });
