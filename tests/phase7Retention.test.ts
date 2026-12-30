@@ -32,7 +32,7 @@ test('Phase 7 retention is deterministic at the exact cutoff and enforces hard c
   const kept = retainOperationalLogs([
     entry('cutoff', 'error', 12 * 60 * 60 * 1000),
     entry('expired', 'error', 12 * 60 * 60 * 1000 + 1),
-    ...Array.from({ length: 105 }, (_, i) => entry('cmd-' + i, 'cmd', i))
+    ...Array.from({ length: 105 }, (_, i) => entry('info-' + i, 'info', i))
   ], 100, now);
   assert.equal(kept.length, 100);
   assert.ok(kept.some(log => log.id === 'cutoff'));
