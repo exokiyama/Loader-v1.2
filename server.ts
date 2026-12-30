@@ -17,6 +17,9 @@ import {
   getAllActiveSessions,
   getSession as dbGetSession,
   updateSessionFields as dbUpdateSessionFields,
+  wipeSessionTempData as dbWipeSessionTempData,
+  setSessionTemplateFile,
+  deleteSessionTemplateFile,
   deleteSession as dbDeleteSession,
   getLogs as dbGetLogs,
   getUser,
@@ -35,6 +38,7 @@ import {
   hashPassword,
   invalidateSessionToken,
   isAllowedOrigin,
+  normalizeTemplateContent,
   requireAdmin,
   requireAuth,
   requireCsrf,
@@ -52,7 +56,13 @@ import {
   verifyWebSocketUpgrade
 } from './src/server/auth.js';
 
-import { SessionManager, WhatsAppBotInstance, applySessionDefaults } from './src/server/sessionManager.js';
+import {
+  SessionManager,
+  WhatsAppBotInstance,
+  applySessionDefaults,
+  readDefaultTemplateContent,
+  resolveSessionTemplates
+} from './src/server/sessionManager.js';
 import { normalizePhoneNumber } from './src/server/identity.js';
 import type { AuthUser, BotSession } from './src/types.js';
 
@@ -454,36 +464,28 @@ app.post('/api/sessions/wipe', requireAuth, requireCsrf, async (req: Authenticat
       return;
     }
 
-    const currentLoops = access.session.activeLoops && typeof access.session.activeLoops === 'object'
-      ? access.session.activeLoops
-      : {
-          haxChats: [],
-          lpcChats: [],
-          leakChats: [],
-          mentChats: [],
-          tempChats: []
-        };
-    const updateResult = await dbUpdateSessionFields(sessionId, {
-      tempTexts: [],
-      activeLoops: { ...currentLoops, tempChats: [] }
-    });
+    const wipeResult = await SessionManager.wipeSessionTempData(sessionId, () =>
+      dbWipeSessionTempData(sessionId)
+    );
 
-    if (!updateResult.ok || updateResult.skipped || updateResult.stale) {
-      console.error('[REST] Safe session wipe persistence failed:', updateResult.reason || 'unknown');
-      const status = updateResult.reason === 'not_found' ? 404 : updateResult.reason === 'deleting' ? 409 : 503;
+    if (wipeResult.ok === false) {
+      if ('conflict' in wipeResult && wipeResult.conflict) {
+        res.status(409).json({
+          error: 'This session is currently being stopped, wiped, or deleted.',
+          reason: 'deleting'
+        });
+        return;
+      }
+      const updateResult = 'result' in wipeResult ? wipeResult.result : undefined;
+      console.error('[REST] Safe session wipe persistence failed:', updateResult?.reason || 'unknown');
+      const status = updateResult?.reason === 'not_found' ? 404 : updateResult?.reason === 'deleting' ? 409 : 503;
       res.status(status).json({
-        error: updateResult.reason === 'deleting'
+        error: updateResult?.reason === 'deleting'
           ? 'This session is currently being deleted.'
           : 'Failed to clear temporary session data.',
-        reason: updateResult.reason || 'persistence_failed'
+        reason: updateResult?.reason || 'persistence_failed'
       });
       return;
-    }
-
-    const inst = SessionManager.getInstance(sessionId);
-    if (inst) {
-      inst.stopTempLoops();
-      inst.invalidateConfigCache();
     }
 
     res.json({
@@ -492,7 +494,11 @@ app.post('/api/sessions/wipe', requireAuth, requireCsrf, async (req: Authenticat
     });
   } catch (err) {
     console.error('[REST] Session wipe error:', err instanceof Error ? err.message : 'unknown');
-    res.status(500).json({ error: 'Failed to clear temporary session data.' });
+    res.status(err instanceof DatabaseReadError ? 503 : 500).json({
+      error: err instanceof DatabaseReadError
+        ? 'Database temporarily unavailable; temporary session data was left untouched.'
+        : 'Failed to clear temporary session data.'
+    });
   }
 });
 
@@ -629,6 +635,13 @@ app.post('/api/supabase/sessions/update', requireAuth, requireCsrf, async (req: 
       };
     }
 
+    if (sanitizedFields.templateFiles) {
+      sanitizedFields.templateFiles = {
+        ...(access.session.templateFiles || {}),
+        ...sanitizedFields.templateFiles
+      };
+    }
+
     const updateResult = await dbUpdateSessionFields(sessionId, sanitizedFields);
     if (!updateResult.ok || updateResult.skipped || updateResult.stale) {
       console.error('[REST] Update session persistence failed:', updateResult.reason || 'unknown');
@@ -723,8 +736,7 @@ app.get('/api/supabase/sessions/:id/logs', requireAuth, async (req: Authenticate
 });
 
 // =======================================================
-// Protected Global Templates Management APIs (.txt)
-// (Per-session scoping will be implemented in Phase 4)
+// Protected Per-Session & Global Templates Management APIs (.txt)
 // =======================================================
 const TEMPLATES_BASE_DIR = path.resolve(process.cwd(), 'data');
 
@@ -735,6 +747,142 @@ function resolveTemplatePath(fileName: string): string | null {
   if (!resolved.startsWith(TEMPLATES_BASE_DIR + path.sep)) return null;
   return resolved;
 }
+
+app.get('/api/sessions/:id/templates', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const sessionId = validateSessionId(req.params.id);
+  if (!sessionId) {
+    res.status(400).json({ error: 'Invalid sessionId parameter.' });
+    return;
+  }
+
+  try {
+    const access = await verifySessionOwnership(req.authUser!, sessionId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+
+    const { templates, customized } = resolveSessionTemplates(access.session);
+    res.json({ success: true, sessionId, templates, customized });
+  } catch (err) {
+    console.error('[SessionTemplates] Read failed:', err instanceof Error ? err.message : 'unknown');
+    res.status(err instanceof DatabaseReadError ? 503 : 500).json({
+      error: err instanceof DatabaseReadError
+        ? 'Database temporarily unavailable.'
+        : 'Failed to read session templates.'
+    });
+  }
+});
+
+app.post('/api/sessions/:id/templates/upload', requireAuth, requireCsrf, async (req: AuthenticatedRequest, res: Response) => {
+  const sessionId = validateSessionId(req.params.id);
+  if (!sessionId) {
+    res.status(400).json({ error: 'Invalid sessionId parameter.' });
+    return;
+  }
+
+  const fileName = validateTemplateFileName(req.body?.fileName);
+  const rawContent = req.body?.content;
+  if (!fileName || typeof rawContent !== 'string') {
+    res.status(400).json({ error: 'Valid fileName and string content are required.' });
+    return;
+  }
+
+  const normalizedContent = normalizeTemplateContent(rawContent);
+  if (normalizedContent === null) {
+    res.status(400).json({ error: 'Template content exceeds 512KB limit.' });
+    return;
+  }
+
+  try {
+    const access = await verifySessionOwnership(req.authUser!, sessionId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+
+    const saveResult = await setSessionTemplateFile(sessionId, fileName, normalizedContent);
+    if (!saveResult.ok || saveResult.skipped || saveResult.stale) {
+      const status = saveResult.reason === 'not_found' ? 404 : saveResult.reason === 'deleting' ? 409 : 503;
+      res.status(status).json({
+        error: saveResult.reason === 'deleting'
+          ? 'This session is currently being deleted.'
+          : 'Failed to save session template file.',
+        reason: saveResult.reason || 'persistence_failed'
+      });
+      return;
+    }
+
+    SessionManager.invalidateSessionCache(sessionId);
+    res.json({
+      success: true,
+      sessionId,
+      fileName,
+      content: normalizedContent,
+      customized: true,
+      message: `${fileName} saved for this session.`
+    });
+  } catch (err) {
+    console.error(`[SessionTemplates] Write failed for ${sessionId}/${fileName}:`, err instanceof Error ? err.message : 'unknown');
+    res.status(err instanceof DatabaseReadError ? 503 : 500).json({
+      error: err instanceof DatabaseReadError
+        ? 'Database temporarily unavailable.'
+        : 'Failed to save session template file.'
+    });
+  }
+});
+
+app.post('/api/sessions/:id/templates/delete', requireAuth, requireCsrf, async (req: AuthenticatedRequest, res: Response) => {
+  const sessionId = validateSessionId(req.params.id);
+  if (!sessionId) {
+    res.status(400).json({ error: 'Invalid sessionId parameter.' });
+    return;
+  }
+
+  const fileName = validateTemplateFileName(req.body?.fileName);
+  if (!fileName) {
+    res.status(400).json({ error: 'Valid fileName is required.' });
+    return;
+  }
+
+  try {
+    const access = await verifySessionOwnership(req.authUser!, sessionId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+
+    const deleteResult = await deleteSessionTemplateFile(sessionId, fileName);
+    if (!deleteResult.ok || deleteResult.skipped || deleteResult.stale) {
+      const status = deleteResult.reason === 'not_found' ? 404 : deleteResult.reason === 'deleting' ? 409 : 503;
+      res.status(status).json({
+        error: deleteResult.reason === 'deleting'
+          ? 'This session is currently being deleted.'
+          : 'Failed to reset session template file.',
+        reason: deleteResult.reason || 'persistence_failed'
+      });
+      return;
+    }
+
+    SessionManager.invalidateSessionCache(sessionId);
+    res.json({
+      success: true,
+      sessionId,
+      fileName,
+      content: readDefaultTemplateContent(fileName),
+      customized: false,
+      restoredDefault: true,
+      message: `${fileName} reset to default.`
+    });
+  } catch (err) {
+    console.error(`[SessionTemplates] Delete failed for ${sessionId}/${fileName}:`, err instanceof Error ? err.message : 'unknown');
+    res.status(err instanceof DatabaseReadError ? 503 : 500).json({
+      error: err instanceof DatabaseReadError
+        ? 'Database temporarily unavailable.'
+        : 'Failed to reset session template file.'
+    });
+  }
+});
 
 app.get('/api/templates', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
   try {
@@ -763,7 +911,8 @@ app.post('/api/templates/upload', requireAuth, requireCsrf, requireAdmin, (req: 
     res.status(400).json({ error: 'Valid fileName and string content are required.' });
     return;
   }
-  if (content.length > 512 * 1024) {
+  const normalizedContent = normalizeTemplateContent(content);
+  if (normalizedContent === null) {
     res.status(400).json({ error: 'Template content exceeds 512KB limit.' });
     return;
   }
@@ -778,7 +927,6 @@ app.post('/api/templates/upload', requireAuth, requireCsrf, requireAdmin, (req: 
     if (!fs.existsSync(TEMPLATES_BASE_DIR)) {
       fs.mkdirSync(TEMPLATES_BASE_DIR, { recursive: true });
     }
-    const normalizedContent = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
     fs.writeFileSync(targetPath, normalizedContent, 'utf-8');
     res.json({ success: true, message: `${fileName} uploaded successfully.` });
   } catch (err) {

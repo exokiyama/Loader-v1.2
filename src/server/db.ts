@@ -2,7 +2,7 @@ import pg from 'pg';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { BotSession, LogEntry } from '../types.js';
+import { BotSession, LogEntry, TemplateFileName } from '../types.js';
 
 const { Pool } = pg;
 
@@ -1329,6 +1329,266 @@ export async function updateSessionFields(
 
     const merged = { ...current, ...fields };
     return saveSessionUnlocked(merged, options);
+  });
+}
+
+function checkSessionMutationPreconditions(
+  sessionId: string,
+  options?: SaveSessionOptions
+): SaveSessionResult | null {
+  if (sessionDeleting.has(sessionId)) {
+    return { ok: false, skipped: true, stale: true, committed: false, reason: 'deleting' };
+  }
+  if (isLifecycleStale(sessionId, options?.expectedLifecycleEpoch)) {
+    return { ok: false, skipped: true, stale: true, committed: false, reason: 'stale_lifecycle_epoch' };
+  }
+  if (options?.shouldCommit && !options.shouldCommit()) {
+    return {
+      ok: false,
+      skipped: true,
+      stale: true,
+      committed: false,
+      reason: 'stale_before_write'
+    };
+  }
+  return null;
+}
+
+/**
+ * Atomically clears only a session's temporary templates (`tempTexts`) and
+ * active temp loops (`activeLoops.tempChats`) using the latest persisted record
+ * inside `withSessionWriteLock`, preserving all other loop types and fields.
+ */
+export async function wipeSessionTempData(
+  sessionId: string,
+  options?: SaveSessionOptions
+): Promise<SaveSessionResult> {
+  const preFail = checkSessionMutationPreconditions(sessionId, options);
+  if (preFail) return preFail;
+
+  return withSessionWriteLock(sessionId, async () => {
+    const lockFail = checkSessionMutationPreconditions(sessionId, options);
+    if (lockFail) return lockFail;
+
+    const current = await getSessionUnlocked(sessionId);
+    if (!current) {
+      return {
+        ok: false,
+        skipped: true,
+        stale: false,
+        committed: false,
+        reason: 'not_found'
+      };
+    }
+
+    const currentLoops = current.activeLoops && typeof current.activeLoops === 'object'
+      ? current.activeLoops
+      : undefined;
+
+    const nextActiveLoops = {
+      haxChats: Array.isArray(currentLoops?.haxChats) ? currentLoops.haxChats : [],
+      lpcChats: Array.isArray(currentLoops?.lpcChats) ? currentLoops.lpcChats : [],
+      leakChats: Array.isArray(currentLoops?.leakChats) ? currentLoops.leakChats : [],
+      mentChats: Array.isArray(currentLoops?.mentChats) ? currentLoops.mentChats : [],
+      tempChats: []
+    };
+
+    return saveSessionUnlocked(
+      {
+        ...current,
+        tempTexts: [],
+        activeLoops: nextActiveLoops
+      },
+      options
+    );
+  });
+}
+
+/**
+ * Atomically appends a temporary template string to `tempTexts` under
+ * `withSessionWriteLock` so concurrent wipes cannot race with stale snapshots.
+ */
+export async function appendSessionTempText(
+  sessionId: string,
+  text: string,
+  options?: SaveSessionOptions
+): Promise<{ result: SaveSessionResult; total: number }> {
+  const preFail = checkSessionMutationPreconditions(sessionId, options);
+  if (preFail) return { result: preFail, total: 0 };
+
+  return withSessionWriteLock(sessionId, async () => {
+    const lockFail = checkSessionMutationPreconditions(sessionId, options);
+    if (lockFail) return { result: lockFail, total: 0 };
+
+    const current = await getSessionUnlocked(sessionId);
+    if (!current) {
+      return {
+        result: {
+          ok: false,
+          skipped: true,
+          stale: false,
+          committed: false,
+          reason: 'not_found'
+        },
+        total: 0
+      };
+    }
+
+    const existing = Array.isArray(current.tempTexts) ? current.tempTexts : [];
+    const clipped = text.slice(0, 4000);
+    const nextTexts = [...existing, clipped].slice(-200);
+    const result = await saveSessionUnlocked({ ...current, tempTexts: nextTexts }, options);
+    return { result, total: nextTexts.length };
+  });
+}
+
+/**
+ * Atomically stores normalized per-session template content for a single file
+ * without overwriting other template files or concurrent session fields.
+ */
+export async function setSessionTemplateFile(
+  sessionId: string,
+  fileName: TemplateFileName,
+  normalizedContent: string,
+  options?: SaveSessionOptions
+): Promise<SaveSessionResult> {
+  const preFail = checkSessionMutationPreconditions(sessionId, options);
+  if (preFail) return preFail;
+
+  return withSessionWriteLock(sessionId, async () => {
+    const lockFail = checkSessionMutationPreconditions(sessionId, options);
+    if (lockFail) return lockFail;
+
+    const current = await getSessionUnlocked(sessionId);
+    if (!current) {
+      return {
+        ok: false,
+        skipped: true,
+        stale: false,
+        committed: false,
+        reason: 'not_found'
+      };
+    }
+
+    const prevTemplates = current.templateFiles && typeof current.templateFiles === 'object'
+      ? current.templateFiles
+      : {};
+    const nextTemplates: Partial<Record<TemplateFileName, string>> = {
+      ...prevTemplates,
+      [fileName]: normalizedContent
+    };
+
+    return saveSessionUnlocked({ ...current, templateFiles: nextTemplates }, options);
+  });
+}
+
+/**
+ * Atomically removes a single per-session template override so that the
+ * session falls back to the read-only global default file.
+ */
+export async function deleteSessionTemplateFile(
+  sessionId: string,
+  fileName: TemplateFileName,
+  options?: SaveSessionOptions
+): Promise<SaveSessionResult> {
+  const preFail = checkSessionMutationPreconditions(sessionId, options);
+  if (preFail) return preFail;
+
+  return withSessionWriteLock(sessionId, async () => {
+    const lockFail = checkSessionMutationPreconditions(sessionId, options);
+    if (lockFail) return lockFail;
+
+    const current = await getSessionUnlocked(sessionId);
+    if (!current) {
+      return {
+        ok: false,
+        skipped: true,
+        stale: false,
+        committed: false,
+        reason: 'not_found'
+      };
+    }
+
+    const prevTemplates = current.templateFiles && typeof current.templateFiles === 'object'
+      ? { ...current.templateFiles }
+      : {};
+    delete prevTemplates[fileName];
+
+    const updated: BotSession = { ...current };
+    if (Object.keys(prevTemplates).length > 0) {
+      updated.templateFiles = prevTemplates;
+    } else {
+      delete updated.templateFiles;
+    }
+
+    return saveSessionUnlocked(updated, options);
+  });
+}
+
+/**
+ * Atomically transforms lines of a session-scoped template file inside
+ * `withSessionWriteLock`, falling back read-only to default lines when the
+ * session has not yet customized the file.
+ */
+export async function updateSessionTemplateLines(
+  sessionId: string,
+  fileName: TemplateFileName,
+  mutator: (currentLines: string[]) => string[],
+  fallbackDefaultLines: () => string[],
+  options?: SaveSessionOptions & { extraFields?: Partial<BotSession> }
+): Promise<{ result: SaveSessionResult; content: string }> {
+  const preFail = checkSessionMutationPreconditions(sessionId, options);
+  if (preFail) return { result: preFail, content: '' };
+
+  return withSessionWriteLock(sessionId, async () => {
+    const lockFail = checkSessionMutationPreconditions(sessionId, options);
+    if (lockFail) return { result: lockFail, content: '' };
+
+    const current = await getSessionUnlocked(sessionId);
+    if (!current) {
+      return {
+        result: {
+          ok: false,
+          skipped: true,
+          stale: false,
+          committed: false,
+          reason: 'not_found'
+        },
+        content: ''
+      };
+    }
+
+    const prevTemplates = current.templateFiles && typeof current.templateFiles === 'object'
+      ? current.templateFiles
+      : {};
+    const hasCustom = Object.prototype.hasOwnProperty.call(prevTemplates, fileName)
+      && typeof prevTemplates[fileName] === 'string';
+    const baseLines = hasCustom
+      ? String(prevTemplates[fileName])
+          .replace(/\r\n/g, '\n')
+          .replace(/\r/g, '\n')
+          .split('\n')
+          .map(line => line.trim())
+          .filter(line => line.length > 0)
+      : fallbackDefaultLines();
+
+    const nextLines = mutator(baseLines)
+      .flatMap(entry => String(entry).replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n'))
+      .map(line => line.trim())
+      .filter(line => line.length > 0);
+    const nextContent = nextLines.join('\n');
+
+    const updated: BotSession = {
+      ...current,
+      ...(options?.extraFields || {}),
+      templateFiles: {
+        ...prevTemplates,
+        [fileName]: nextContent
+      }
+    };
+
+    const result = await saveSessionUnlocked(updated, options);
+    return { result, content: nextContent };
   });
 }
 

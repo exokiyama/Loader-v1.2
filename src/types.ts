@@ -42,6 +42,8 @@ export interface BotActiveLoops {
   tempChats: Array<string | { chatJid: string; texts: string[] }>;
 }
 
+export type TemplateFileName = 'hater.txt' | 'lpc.txt' | 'mon.txt' | 'ment.txt' | 'htr.txt';
+
 export interface BotSession {
   id: string;
   ownerId: string;
@@ -69,6 +71,7 @@ export interface BotSession {
   htrEnabled?: boolean;
   htrTargets?: string[];
   tempTexts?: string[];
+  templateFiles?: Partial<Record<TemplateFileName, string>>;
   activeLoops?: BotActiveLoops;
   createdAt: number;
 }

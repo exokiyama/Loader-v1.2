@@ -601,7 +601,7 @@ export const ActiveSessionView: React.FC<ActiveSessionViewProps> = ({ session, o
       </div>
 
       {/* Template Files Manager */}
-      <TemplateFilesManager />
+      <TemplateFilesManager sessionId={session.id} />
 
       {/* Accessible Confirmation Dialogs (replaces window.confirm) */}
       <ConfirmDialog

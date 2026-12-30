@@ -220,6 +220,67 @@ class ApiClient {
         body: { fileName, content }
       });
       return { error: res.error };
+    },
+
+    listForSession: async (
+      sessionId: string
+    ): Promise<{
+      data: { templates: Record<string, string>; customized: Record<string, boolean> } | null;
+      error: string | null;
+    }> => {
+      const res = await this.request<{
+        success: boolean;
+        templates: Record<string, string>;
+        customized: Record<string, boolean>;
+      }>(`/api/sessions/${encodeURIComponent(sessionId)}/templates`);
+      if (!res.ok || !res.data?.templates) {
+        return { data: null, error: res.error };
+      }
+      return {
+        data: {
+          templates: res.data.templates,
+          customized: res.data.customized || {}
+        },
+        error: null
+      };
+    },
+
+    uploadForSession: async (
+      sessionId: string,
+      fileName: string,
+      content: string
+    ): Promise<{ content: string | null; error: string | null }> => {
+      const res = await this.request<{
+        success: boolean;
+        content: string;
+        customized: boolean;
+      }>(`/api/sessions/${encodeURIComponent(sessionId)}/templates/upload`, {
+        method: 'POST',
+        body: { fileName, content }
+      });
+      if (!res.ok) {
+        return { content: null, error: res.error };
+      }
+      return { content: typeof res.data?.content === 'string' ? res.data.content : content, error: null };
+    },
+
+    removeForSession: async (
+      sessionId: string,
+      fileName: string
+    ): Promise<{ content: string | null; error: string | null }> => {
+      const res = await this.request<{
+        success: boolean;
+        content: string;
+        customized: boolean;
+        restoredDefault: boolean;
+      }>(`/api/sessions/${encodeURIComponent(sessionId)}/templates/delete`, {
+        method: 'POST',
+        body: { fileName }
+      });
+      if (!res.ok) {
+        return { content: null, error: res.error };
+      }
+      return { content: typeof res.data?.content === 'string' ? res.data.content : '', error: null };
     }
   };
 }

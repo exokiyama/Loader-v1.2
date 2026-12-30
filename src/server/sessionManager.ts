@@ -23,6 +23,9 @@ import {
   getSession,
   saveSession,
   updateSessionFields,
+  wipeSessionTempData as dbWipeSessionTempData,
+  appendSessionTempText,
+  updateSessionTemplateLines,
   getBaileysCreds,
   saveBaileysCreds,
   getBaileysKey,
@@ -65,7 +68,12 @@ const getDoc = async (docRef: any) => {
   return { exists: () => false, data: () => null };
 };
 
-const updateDoc = async (docRef: any, fields: any, expectedLifecycleEpoch?: number) => {
+const updateDoc = async (
+  docRef: any,
+  fields: any,
+  expectedLifecycleEpoch?: number,
+  extraShouldCommit?: () => boolean
+) => {
   if (docRef.col === 'sessions') {
     if (SessionManager.isDeleting(docRef.id) || isSessionDeleting(docRef.id)) {
       return;
@@ -88,7 +96,10 @@ const updateDoc = async (docRef: any, fields: any, expectedLifecycleEpoch?: numb
     }
     const res = await updateSessionFields(docRef.id, resolvedFields, {
       expectedLifecycleEpoch,
-      shouldCommit: () => !SessionManager.isDeleting(docRef.id) && !isSessionDeleting(docRef.id)
+      shouldCommit: () =>
+        !SessionManager.isDeleting(docRef.id)
+        && !isSessionDeleting(docRef.id)
+        && (!extraShouldCommit || extraShouldCommit())
     });
     if (res.ok) {
       SessionManager.invalidateSessionCache(docRef.id);
@@ -103,7 +114,7 @@ const addDoc = async (colRef: any, data: any, expectedLifecycleEpoch?: number) =
     await dbAddLog(sessionId, data, expectedLifecycleEpoch);
   }
 };
-import { BotSession, LogEntry, LeakImage } from '../types.js';
+import { BotSession, LogEntry, LeakImage, TemplateFileName } from '../types.js';
 import fs from 'fs';
 import path from 'path';
 
@@ -165,6 +176,22 @@ function ensureDataFiles() {
 }
 ensureDataFiles();
 
+export const TEMPLATE_FILE_NAMES: readonly TemplateFileName[] = [
+  'hater.txt',
+  'lpc.txt',
+  'mon.txt',
+  'ment.txt',
+  'htr.txt'
+];
+
+const DEFAULT_TEMPLATE_PATHS: Record<TemplateFileName, string> = {
+  'hater.txt': HATER_FILE_PATH,
+  'lpc.txt': LPC_FILE_PATH,
+  'mon.txt': MON_FILE_PATH,
+  'ment.txt': MENT_FILE_PATH,
+  'htr.txt': HTR_FILE_PATH
+};
+
 // Helper to pick randomly from a text file cleanly
 function readLinesFromFile(filePath: string): string[] {
   try {
@@ -177,6 +204,74 @@ function readLinesFromFile(filePath: string): string[] {
     console.error(`Failed to read file ${filePath}:`, err);
     return [];
   }
+}
+
+export function readDefaultTemplateContent(fileName: TemplateFileName): string {
+  const filePath = DEFAULT_TEMPLATE_PATHS[fileName];
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return '';
+    return fs.readFileSync(filePath, 'utf-8').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  } catch (err) {
+    console.error(`Failed to read default template ${fileName}:`, err);
+    return '';
+  }
+}
+
+export function readDefaultTemplateLines(fileName: TemplateFileName): string[] {
+  const filePath = DEFAULT_TEMPLATE_PATHS[fileName];
+  return filePath ? readLinesFromFile(filePath) : [];
+}
+
+/**
+ * Reads template lines for a specific session.
+ * If the session defines an explicit override (even an empty string), that override
+ * is honored without falling back to the global default file.
+ */
+export function readSessionTemplateLines(
+  config: BotSession | null | undefined,
+  fileName: TemplateFileName
+): string[] {
+  const overrides = config?.templateFiles;
+  if (
+    overrides
+    && typeof overrides === 'object'
+    && Object.prototype.hasOwnProperty.call(overrides, fileName)
+    && typeof overrides[fileName] === 'string'
+  ) {
+    return String(overrides[fileName])
+      .replace(/\r\n/g, '\n')
+      .replace(/\r/g, '\n')
+      .split('\n')
+      .map(line => line.trim())
+      .filter(line => line.length > 0);
+  }
+  return readDefaultTemplateLines(fileName);
+}
+
+/**
+ * Resolves the effective content for all allowed template files of a session
+ * along with per-file customization flags.
+ */
+export function resolveSessionTemplates(
+  config: BotSession | null | undefined
+): {
+  templates: Record<TemplateFileName, string>;
+  customized: Record<TemplateFileName, boolean>;
+} {
+  const overrides = config?.templateFiles && typeof config.templateFiles === 'object'
+    ? config.templateFiles
+    : {};
+  const templates = {} as Record<TemplateFileName, string>;
+  const customized = {} as Record<TemplateFileName, boolean>;
+  for (const fileName of TEMPLATE_FILE_NAMES) {
+    const isCustom = Object.prototype.hasOwnProperty.call(overrides, fileName)
+      && typeof overrides[fileName] === 'string';
+    customized[fileName] = isCustom;
+    templates[fileName] = isCustom
+      ? String(overrides[fileName]).replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+      : readDefaultTemplateContent(fileName);
+  }
+  return { templates, customized };
 }
 
 // Generate stylized random watermarks
@@ -404,6 +499,7 @@ export class WhatsAppBotInstance {
 
   // Temp Spammer active state timers mapped by Chat Jid
   private tempIntervals = new Map<string, NodeJS.Timeout>();
+  private tempLoopGeneration = 0;
 
   // Alternate the local Zoro/Yuji artwork used by command responses.
   private lastCommandImageIndex = -1;
@@ -1244,9 +1340,9 @@ export class WhatsAppBotInstance {
       } else {
         const wordCount = text.split(/\s+/).filter(w => w.length > 0).length;
         if (wordCount >= 2) {
-          const htrLines = readLinesFromFile(HTR_FILE_PATH);
-          const rawText = htrLines.length > 0 
-            ? htrLines[Math.floor(Math.random() * htrLines.length)] 
+          const htrLines = readSessionTemplateLines(config, 'htr.txt');
+          const rawText = htrLines.length > 0
+            ? htrLines[Math.floor(Math.random() * htrLines.length)]
             : 'RANDI PENCHOD';
           
           const emojis = ['😂', '🔥', '🍆', '🤫', '💀', '🤡', '💦', '🤪', '🤬', '🍑', '👻', '🤤', '👿', '🥵', '🥵💦', '🥺', '👙', '💋', '🩸'];
@@ -1606,35 +1702,10 @@ export class WhatsAppBotInstance {
     switch (cmd) {
       case 'wipe': {
         // Wipe only this session's temporary templates and active temp loops.
-        // Other loop types, credentials, logs, stats, and other sessions remain untouched.
-        for (const timer of this.tempIntervals.values()) {
-          clearInterval(timer);
-        }
-        this.tempIntervals.clear();
-
-        const activeLoops = {
-          haxChats: this.isHaxRunning && this.haxChatJid ? [this.haxChatJid] : [],
-          lpcChats: [],
-          leakChats: Array.from(this.leakChats),
-          mentChats: Array.from(this.mentChats),
-          tempChats: []
-        };
-
-        const result = await updateSessionFields(this.sessionId, {
-          tempTexts: [],
-          activeLoops
-        }, { expectedLifecycleEpoch: this.lifecycleEpoch }).catch(() => ({
-          ok: false,
-          skipped: false,
-          stale: false,
-          committed: false,
-          reason: 'db_error' as const
-        }));
-
-        this.invalidateConfigCache();
-
-        if (!result.ok || result.skipped || result.stale) {
-          await reply('⚠️ Temporary loops were stopped, but saved temporary data could not be cleared. Please retry %wipe.');
+        // In-memory timers are only stopped after persistence commits successfully.
+        const wipeResult = await this.executeSafeTempWipe();
+        if (!wipeResult.ok) {
+          await reply('⚠️ Saved temporary data could not be cleared. Existing temp loops were left running; please retry %wipe.');
           break;
         }
 
@@ -1885,26 +1956,26 @@ export class WhatsAppBotInstance {
         const content = args.slice(1).join(' ').trim();
         if (!content) return reply('❌ Please specify text content to append.');
         const resolved = content.replace(/\\n/g, '\n');
-        try {
-          fs.appendFileSync(HATER_FILE_PATH, resolved + '\n', 'utf-8');
-          await reply('✅ Text successfully appended inside hater.txt file!');
-        } catch (e: any) {
-          await reply(`❌ Failed to write file: ${e.message}`);
+        const additions = resolved.split('\n').map(l => l.trim()).filter(Boolean);
+        if (additions.length === 0) return reply('❌ Please specify non-empty text content to append.');
+        const saveRes = await this.mutateSessionTemplateLines('hater.txt', lines => [...lines, ...additions]);
+        if (!saveRes.ok || saveRes.skipped || saveRes.stale) {
+          await reply('⚠️ Failed to save hater.txt for this session. Please retry.');
+          break;
         }
+        await reply('✅ Text successfully appended to this session\'s hater.txt!');
         break;
       }
 
       case 'rmtext': {
         const content = args.slice(1).join(' ').trim();
         if (!content) return reply('❌ Please specify exact text to remove from hater.txt.');
-        try {
-          const lines = readLinesFromFile(HATER_FILE_PATH);
-          const filtered = lines.filter(l => l !== content);
-          fs.writeFileSync(HATER_FILE_PATH, filtered.join('\n') + '\n', 'utf-8');
-          await reply('✅ Target line wiped from hater.txt.');
-        } catch (e: any) {
-          await reply(`❌ Failed: ${e.message}`);
+        const saveRes = await this.mutateSessionTemplateLines('hater.txt', lines => lines.filter(l => l !== content));
+        if (!saveRes.ok || saveRes.skipped || saveRes.stale) {
+          await reply('⚠️ Failed to update hater.txt for this session. Please retry.');
+          break;
         }
+        await reply('✅ Target line removed from this session\'s hater.txt.');
         break;
       }
 
@@ -1912,26 +1983,26 @@ export class WhatsAppBotInstance {
         const content = args.slice(1).join(' ').trim();
         if (!content) return reply('❌ Specify mon.txt append text.');
         const resolved = content.replace(/\\n/g, '\n');
-        try {
-          fs.appendFileSync(MON_FILE_PATH, resolved + '\n', 'utf-8');
-          await reply('✅ Text successfully appended to mon.txt for auto-monitoring replies.');
-        } catch (e: any) {
-          await reply(`❌ Failed: ${e.message}`);
+        const additions = resolved.split('\n').map(l => l.trim()).filter(Boolean);
+        if (additions.length === 0) return reply('❌ Specify non-empty mon.txt append text.');
+        const saveRes = await this.mutateSessionTemplateLines('mon.txt', lines => [...lines, ...additions]);
+        if (!saveRes.ok || saveRes.skipped || saveRes.stale) {
+          await reply('⚠️ Failed to save mon.txt for this session. Please retry.');
+          break;
         }
+        await reply('✅ Text successfully appended to this session\'s mon.txt for auto-monitoring replies.');
         break;
       }
 
       case 'rmmtxt': {
         const content = args.slice(1).join(' ').trim();
         if (!content) return reply('❌ Specify EXACT text to remove from mon.txt.');
-        try {
-          const lines = readLinesFromFile(MON_FILE_PATH);
-          const filtered = lines.filter(l => l !== content);
-          fs.writeFileSync(MON_FILE_PATH, filtered.join('\n') + '\n', 'utf-8');
-          await reply('✅ Removed line from mon.txt.');
-        } catch (e: any) {
-          await reply(`❌ Failed: ${e.message}`);
+        const saveRes = await this.mutateSessionTemplateLines('mon.txt', lines => lines.filter(l => l !== content));
+        if (!saveRes.ok || saveRes.skipped || saveRes.stale) {
+          await reply('⚠️ Failed to update mon.txt for this session. Please retry.');
+          break;
         }
+        await reply('✅ Removed line from this session\'s mon.txt.');
         break;
       }
 
@@ -2392,7 +2463,7 @@ export class WhatsAppBotInstance {
               const pickUser = users[Math.floor(Math.random() * users.length)];
               const targetJid = pickUser.includes('@') ? pickUser : `${pickUser}@s.whatsapp.net`;
 
-              const mentLines = readLinesFromFile(MENT_FILE_PATH);
+              const mentLines = readSessionTemplateLines(latest || config, 'ment.txt');
               const randomText = mentLines.length > 0
                 ? mentLines[Math.floor(Math.random() * mentLines.length)]
                 : this.getRandomText(latest || config);
@@ -2454,21 +2525,25 @@ export class WhatsAppBotInstance {
         if (sub === 'lptxt') {
           if (!content) return reply(`❌ Usage: ${prefix}add lptxt [text]`);
           const resolved = content.replace(/\\n/g, '\n');
-          try {
-            fs.appendFileSync(LPC_FILE_PATH, resolved + '\n', 'utf-8');
-            await reply('✅ Text successfully appended inside lpc.txt file!');
-          } catch (e: any) {
-            await reply(`❌ Failed to append: ${e.message}`);
+          const additions = resolved.split('\n').map(l => l.trim()).filter(Boolean);
+          if (additions.length === 0) return reply(`❌ Usage: ${prefix}add lptxt [text]`);
+          const saveRes = await this.mutateSessionTemplateLines('lpc.txt', lines => [...lines, ...additions]);
+          if (!saveRes.ok || saveRes.skipped || saveRes.stale) {
+            await reply('⚠️ Failed to save lpc.txt for this session. Please retry.');
+            break;
           }
+          await reply('✅ Text successfully appended to this session\'s lpc.txt!');
         } else if (sub === 'hatxt') {
           if (!content) return reply(`❌ Usage: ${prefix}add hatxt [text]`);
           const resolved = content.replace(/\\n/g, '\n');
-          try {
-            fs.appendFileSync(HATER_FILE_PATH, resolved + '\n', 'utf-8');
-            await reply('✅ Text successfully appended inside hater.txt file!');
-          } catch (e: any) {
-            await reply(`❌ Failed to append: ${e.message}`);
+          const additions = resolved.split('\n').map(l => l.trim()).filter(Boolean);
+          if (additions.length === 0) return reply(`❌ Usage: ${prefix}add hatxt [text]`);
+          const saveRes = await this.mutateSessionTemplateLines('hater.txt', lines => [...lines, ...additions]);
+          if (!saveRes.ok || saveRes.skipped || saveRes.stale) {
+            await reply('⚠️ Failed to save hater.txt for this session. Please retry.');
+            break;
           }
+          await reply('✅ Text successfully appended to this session\'s hater.txt!');
         } else if (sub === 'htr') {
           const rawPhone = content.replace(/\D/g, '');
           let phone = rawPhone;
@@ -2491,11 +2566,17 @@ export class WhatsAppBotInstance {
           await reply(`✅ HTR Hname set to *${content}*.`);
         } else if (sub === 'hrtext') {
           if (!content) return reply(`❌ Usage: ${prefix}add hrtext [text]`);
-          await updateDoc(sessionRef, { hrtext: content });
-          try {
-            fs.appendFileSync(HTR_FILE_PATH, content + '\n', 'utf-8');
-          } catch {}
-          await reply(`✅ HTR response text set and synced to htr.txt.`);
+          const additions = content.replace(/\\n/g, '\n').split('\n').map(l => l.trim()).filter(Boolean);
+          const saveRes = await this.mutateSessionTemplateLines(
+            'htr.txt',
+            lines => [...lines, ...additions],
+            { hrtext: content }
+          );
+          if (!saveRes.ok || saveRes.skipped || saveRes.stale) {
+            await reply('⚠️ Failed to save HTR response text for this session. Please retry.');
+            break;
+          }
+          await reply('✅ HTR response text set and synced to this session\'s htr.txt.');
         } else {
           await reply(`❌ Unknown add command. Options: lptxt, hatxt, htr, hname, hrtext`);
         }
@@ -2508,24 +2589,20 @@ export class WhatsAppBotInstance {
         
         if (sub === 'lptxt') {
           if (!content) return reply(`❌ Specify EXACT text line to remove from lpc.txt.`);
-          try {
-            const lines = readLinesFromFile(LPC_FILE_PATH);
-            const filtered = lines.filter(l => l !== content);
-            fs.writeFileSync(LPC_FILE_PATH, filtered.join('\n') + '\n', 'utf-8');
-            await reply('✅ Cleaned line from lpc.txt!');
-          } catch (e: any) {
-            await reply(`❌ Failed: ${e.message}`);
+          const saveRes = await this.mutateSessionTemplateLines('lpc.txt', lines => lines.filter(l => l !== content));
+          if (!saveRes.ok || saveRes.skipped || saveRes.stale) {
+            await reply('⚠️ Failed to update lpc.txt for this session. Please retry.');
+            break;
           }
+          await reply('✅ Cleaned line from this session\'s lpc.txt!');
         } else if (sub === 'hatxt') {
           if (!content) return reply(`❌ Specify EXACT text line to remove from hater.txt.`);
-          try {
-            const lines = readLinesFromFile(HATER_FILE_PATH);
-            const filtered = lines.filter(l => l !== content);
-            fs.writeFileSync(HATER_FILE_PATH, filtered.join('\n') + '\n', 'utf-8');
-            await reply('✅ Cleaned line from hater.txt!');
-          } catch (e: any) {
-            await reply(`❌ Failed: ${e.message}`);
+          const saveRes = await this.mutateSessionTemplateLines('hater.txt', lines => lines.filter(l => l !== content));
+          if (!saveRes.ok || saveRes.skipped || saveRes.stale) {
+            await reply('⚠️ Failed to update hater.txt for this session. Please retry.');
+            break;
           }
+          await reply('✅ Cleaned line from this session\'s hater.txt!');
         } else if (sub === 'htr') {
           let phone = content.replace(/\D/g, '');
           if (!phone) {
@@ -2542,23 +2619,11 @@ export class WhatsAppBotInstance {
           await updateDoc(sessionRef, { htrTargets: updated });
           await reply(`✅ Removed +${phone} from HTR targets.`);
         } else if (sub === 'temp') {
-          for (const timer of this.tempIntervals.values()) clearInterval(timer);
-          this.tempIntervals.clear();
-          const result = await updateSessionFields(this.sessionId, {
-            tempTexts: [],
-            activeLoops: {
-              haxChats: this.isHaxRunning && this.haxChatJid ? [this.haxChatJid] : [],
-              lpcChats: [],
-              leakChats: Array.from(this.leakChats),
-              mentChats: Array.from(this.mentChats),
-              tempChats: []
-            }
-          }, { expectedLifecycleEpoch: this.lifecycleEpoch });
-          if (!result.ok || result.skipped || result.stale) {
-            await reply('⚠️ Temp loops were stopped, but this session\'s templates could not be cleared. Please retry.');
+          const wipeResult = await this.executeSafeTempWipe();
+          if (!wipeResult.ok) {
+            await reply('⚠️ This session\'s templates could not be cleared. Existing temp loops were left running; please retry.');
             break;
           }
-          this.invalidateConfigCache();
           await reply('✅ This session\'s templates cleared and its temp loops stopped.');
         } else {
           await reply(`❌ Unknown remove command. Options: lptxt, hatxt, htr, temp`);
@@ -2572,16 +2637,17 @@ export class WhatsAppBotInstance {
         
         if (action === 'add') {
           if (!content) return reply(`❌ Usage: ${prefix}temp add [text]`);
-          // tempTexts belongs to this session's persisted BotSession record.
-          // Clone before editing so a failed write cannot mutate the in-memory config.
-          const templates = [...(config.tempTexts || []), content];
-          const result = await updateSessionFields(this.sessionId, { tempTexts: templates }, { expectedLifecycleEpoch: this.lifecycleEpoch });
+          const expectedConnGen = this.connectGeneration;
+          const { result, total } = await appendSessionTempText(this.sessionId, content, {
+            expectedLifecycleEpoch: this.lifecycleEpoch,
+            shouldCommit: () => this.canCommitForGeneration(expectedConnGen)
+          });
           if (!result.ok || result.skipped || result.stale) {
             await reply('⚠️ Could not save this session template. Please retry.');
             break;
           }
           this.invalidateConfigCache();
-          await reply(`✅ Added template to this session. Total templates: ${templates.length}`);
+          await reply(`✅ Added template to this session. Total templates: ${total}`);
         } else if (action === 'start') {
           const templates = config.tempTexts || [];
           if (templates.length === 0) {
@@ -2590,28 +2656,12 @@ export class WhatsAppBotInstance {
           if (this.tempIntervals.has(chatJid)) {
             return reply('⚠️ Temporary Spammer is already active in this chat.');
           }
-          
+          if (this.isLifecycleBlocked() || !this.isConnected) {
+            return reply('⚠️ Session is not active right now. Please retry once connected.');
+          }
+
           const delaySec = config.delays?.temp || 5;
-          const interval = setInterval(async () => {
-            if (!this.isConnected) {
-              const timer = this.tempIntervals.get(chatJid);
-              if (timer) clearInterval(timer);
-              this.tempIntervals.delete(chatJid);
-              return;
-            }
-            try {
-              const latestConfig = await this.getSessionConfig();
-              const activeTemplates = latestConfig?.tempTexts || [];
-              if (activeTemplates.length === 0) return;
-              const pickText = activeTemplates[Math.floor(Math.random() * activeTemplates.length)];
-              const textToSend = `${pickText}\n\n${getRandomWatermark()}`;
-              await this.sendSafe(chatJid, { text: textToSend });
-            } catch (err: any) {
-              await this.addLog('error', `Temp Spammer error: ${err.message}`);
-            }
-          }, delaySec * 1000);
-          
-          this.tempIntervals.set(chatJid, interval);
+          this.startTempLoop(chatJid, delaySec);
           await this.persistActiveLoopsState();
           await reply(`✅ *TEMP SPAM INITIALIZED* - Blasting templates list on every ${delaySec}s in this chat.`);
         } else if (action === 'stop') {
@@ -2625,25 +2675,12 @@ export class WhatsAppBotInstance {
             await reply('❌ Temporary Spammer is not active in this chat.');
           }
         } else if (action === 'rm' || action === 'clear') {
-          // Clearing this session's templates also stops its temp loops.
-          for (const timer of this.tempIntervals.values()) clearInterval(timer);
-          this.tempIntervals.clear();
-
-          const result = await updateSessionFields(this.sessionId, {
-            tempTexts: [],
-            activeLoops: {
-              haxChats: this.isHaxRunning && this.haxChatJid ? [this.haxChatJid] : [],
-              lpcChats: [],
-              leakChats: Array.from(this.leakChats),
-              mentChats: Array.from(this.mentChats),
-              tempChats: []
-            }
-          }, { expectedLifecycleEpoch: this.lifecycleEpoch });
-          if (!result.ok || result.skipped || result.stale) {
-            await reply('⚠️ Temp loops were stopped, but this session\'s templates could not be cleared. Please retry.');
+          // Clearing this session's templates only stops its temp loops after persistence commits.
+          const wipeResult = await this.executeSafeTempWipe();
+          if (!wipeResult.ok) {
+            await reply('⚠️ This session\'s templates could not be cleared. Existing temp loops were left running; please retry.');
             break;
           }
-          this.invalidateConfigCache();
           await reply('✅ This session\'s templates cleared and its temp loops stopped.');
         } else {
           await reply(`🎯 *Temp Spammer Guide*:\nUsage: ${prefix}temp [add|start|stop|clear]\nExample: ${prefix}temp add Eren is back!`);
@@ -2693,7 +2730,104 @@ export class WhatsAppBotInstance {
     }
   }
 
+  private isTempTickActive(
+    chatJid: string,
+    interval: NodeJS.Timeout,
+    expectedConnGen: number,
+    expectedTempGen: number
+  ): boolean {
+    return (
+      this.isConnected
+      && !this.isLifecycleBlocked()
+      && this.connectGeneration === expectedConnGen
+      && this.tempLoopGeneration === expectedTempGen
+      && this.tempIntervals.get(chatJid) === interval
+    );
+  }
+
+  private startTempLoop(chatJid: string, delaySec: number): NodeJS.Timeout {
+    const existing = this.tempIntervals.get(chatJid);
+    if (existing) {
+      clearInterval(existing);
+      this.tempIntervals.delete(chatJid);
+    }
+
+    const expectedConnGen = this.connectGeneration;
+    const expectedTempGen = this.tempLoopGeneration;
+    const interval = setInterval(async () => {
+      if (!this.isTempTickActive(chatJid, interval, expectedConnGen, expectedTempGen)) {
+        clearInterval(interval);
+        if (this.tempIntervals.get(chatJid) === interval) {
+          this.tempIntervals.delete(chatJid);
+        }
+        return;
+      }
+      try {
+        const latestConfig = await this.getSessionConfig();
+        if (!this.isTempTickActive(chatJid, interval, expectedConnGen, expectedTempGen)) {
+          clearInterval(interval);
+          if (this.tempIntervals.get(chatJid) === interval) {
+            this.tempIntervals.delete(chatJid);
+          }
+          return;
+        }
+        const activeTemplates = latestConfig?.tempTexts || [];
+        if (activeTemplates.length === 0) return;
+        const pickText = activeTemplates[Math.floor(Math.random() * activeTemplates.length)];
+        const textToSend = `${pickText}\n\n${getRandomWatermark()}`;
+        if (!this.isTempTickActive(chatJid, interval, expectedConnGen, expectedTempGen)) {
+          return;
+        }
+        await this.sendSafe(chatJid, { text: textToSend });
+      } catch (err: any) {
+        if (this.isTempTickActive(chatJid, interval, expectedConnGen, expectedTempGen)) {
+          await this.addLog('error', `Temp Spammer error: ${err.message}`);
+        }
+      }
+    }, Math.max(1, delaySec) * 1000);
+
+    this.tempIntervals.set(chatJid, interval);
+    return interval;
+  }
+
+  private async executeSafeTempWipe() {
+    const expectedConnGen = this.connectGeneration;
+    const expectedEpoch = this.lifecycleEpoch;
+    return SessionManager.wipeSessionTempData(this.sessionId, () =>
+      dbWipeSessionTempData(this.sessionId, {
+        expectedLifecycleEpoch: expectedEpoch,
+        shouldCommit: () =>
+          this.connectGeneration === expectedConnGen
+          && !isSessionDeleting(this.sessionId)
+      })
+    );
+  }
+
+  private async mutateSessionTemplateLines(
+    fileName: TemplateFileName,
+    mutator: (lines: string[]) => string[],
+    extraFields?: Partial<BotSession>
+  ) {
+    const expectedConnGen = this.connectGeneration;
+    const { result } = await updateSessionTemplateLines(
+      this.sessionId,
+      fileName,
+      mutator,
+      () => readDefaultTemplateLines(fileName),
+      {
+        expectedLifecycleEpoch: this.lifecycleEpoch,
+        extraFields,
+        shouldCommit: () => this.canCommitForGeneration(expectedConnGen)
+      }
+    );
+    if (result.ok && !result.skipped && !result.stale) {
+      this.invalidateConfigCache();
+    }
+    return result;
+  }
+
   public stopTempLoops(): void {
+    this.tempLoopGeneration++;
     for (const interval of this.tempIntervals.values()) {
       clearInterval(interval);
     }
@@ -2702,6 +2836,7 @@ export class WhatsAppBotInstance {
 
   public shutdown(emitDisconnectedStatus = true, skipPersistence = false) {
     this.connectGeneration++;
+    this.tempLoopGeneration++;
     this.isConnected = false;
     this.isConnecting = false;
     this.qrCode = null;
@@ -2769,6 +2904,8 @@ export class WhatsAppBotInstance {
   }
 
   private async persistActiveLoopsState() {
+    if (this.isLifecycleBlocked()) return;
+    const targetGeneration = this.connectGeneration;
     try {
       const activeLoops = {
         haxChats: this.isHaxRunning && this.haxChatJid ? [this.haxChatJid] : [],
@@ -2781,22 +2918,33 @@ export class WhatsAppBotInstance {
         }))
       };
       const sessionRef = doc(db, 'sessions', this.sessionId);
-      await updateDoc(sessionRef, { activeLoops }, this.lifecycleEpoch).catch(() => {});
+      await updateDoc(
+        sessionRef,
+        { activeLoops },
+        this.lifecycleEpoch,
+        () => this.canCommitForGeneration(targetGeneration)
+      ).catch(() => {});
     } catch (err: any) {
       console.error(`[StateRecovery] Failed to save active loops state: ${err.message}`);
     }
   }
 
   private async recoverActiveLoops() {
+    const recoveryConnGen = this.connectGeneration;
+    const recoveryTempGen = this.tempLoopGeneration;
+    if (this.isLifecycleBlocked() || !this.isConnected) return;
     try {
       const sessionRef = doc(db, 'sessions', this.sessionId);
       const snap = await getDoc(sessionRef);
       if (!snap.exists()) return;
+      if (this.isLifecycleBlocked() || !this.isConnected || this.connectGeneration !== recoveryConnGen) return;
       const config = snap.data() as BotSession;
+      if (config.status === 'Disconnected') return;
       const state = (config as any).activeLoops;
       if (!state) return;
 
       await this.addLog('info', 'Recovering active background loops from status database...');
+      if (this.isLifecycleBlocked() || !this.isConnected || this.connectGeneration !== recoveryConnGen) return;
 
       // 1. Hax spam is disabled. Clear legacy persisted state without resuming it.
       if (Array.isArray(state.haxChats) && state.haxChats.length > 0) {
@@ -2875,7 +3023,7 @@ export class WhatsAppBotInstance {
                 const pickUser = users[Math.floor(Math.random() * users.length)];
                 const targetJid = pickUser.includes('@') ? pickUser : `${pickUser}@s.whatsapp.net`;
 
-                const mentLines = readLinesFromFile(MENT_FILE_PATH);
+                const mentLines = readSessionTemplateLines(latest || config, 'ment.txt');
                 const randomText = mentLines.length > 0
                   ? mentLines[Math.floor(Math.random() * mentLines.length)]
                   : this.getRandomText(latest || config);
@@ -2893,34 +3041,34 @@ export class WhatsAppBotInstance {
         }
       }
 
-      // 5. Recover Temp Spammer loop
-      if (state.tempChats && state.tempChats.length > 0) {
+      // 5. Recover Temp Spammer loop (normalize legacy string entries & re-check lifecycle state)
+      if (Array.isArray(state.tempChats) && state.tempChats.length > 0) {
         for (const tmco of state.tempChats) {
-          const chatJid = tmco.chatJid;
+          if (
+            this.isLifecycleBlocked()
+            || !this.isConnected
+            || this.connectGeneration !== recoveryConnGen
+            || this.tempLoopGeneration !== recoveryTempGen
+          ) {
+            break;
+          }
+          const rawJid = typeof tmco === 'string'
+            ? tmco
+            : (tmco && typeof tmco === 'object' ? tmco.chatJid : '');
+          const chatJid = typeof rawJid === 'string' ? rawJid.trim() : '';
+          if (!chatJid) continue;
           if (!this.tempIntervals.has(chatJid)) {
             await this.addLog('info', `Resuming Temp Spammer loop in chat ${chatJid}...`);
-            
+            if (
+              this.isLifecycleBlocked()
+              || !this.isConnected
+              || this.connectGeneration !== recoveryConnGen
+              || this.tempLoopGeneration !== recoveryTempGen
+            ) {
+              break;
+            }
             const delaySec = config.delays?.temp || 5;
-            const interval = setInterval(async () => {
-              if (!this.isConnected) {
-                const timer = this.tempIntervals.get(chatJid);
-                if (timer) clearInterval(timer);
-                this.tempIntervals.delete(chatJid);
-                return;
-              }
-              try {
-                const latestConfig = await this.getSessionConfig();
-                const activeTemplates = latestConfig?.tempTexts || [];
-                if (activeTemplates.length === 0) return;
-                const pickText = activeTemplates[Math.floor(Math.random() * activeTemplates.length)];
-                const textToSend = `${pickText}\n\n${getRandomWatermark()}`;
-                await this.sendSafe(chatJid, { text: textToSend });
-              } catch (err: any) {
-                await this.addLog('error', `Temp Spammer error: ${err.message}`);
-              }
-            }, delaySec * 1000);
-            
-            this.tempIntervals.set(chatJid, interval);
+            this.startTempLoop(chatJid, delaySec);
           }
         }
       }
@@ -3055,6 +3203,50 @@ class WhatsAppSessionManager {
 
       const stoppedRuntime = this.removeInstance(sessionId, true);
       return { ok: true, stoppedRuntime };
+    } finally {
+      this.unmarkDeleting(sessionId);
+    }
+  }
+
+  /**
+   * Safely wipes a session's temporary templates and loops using the lifecycle
+   * marker so concurrent starts/reconnects/config writes cannot race with wipe.
+   * In-memory temp loops are only stopped after persistence commits cleanly.
+   */
+  public async wipeSessionTempData(
+    sessionId: string,
+    persistWipe: () => Promise<{
+      ok: boolean;
+      skipped?: boolean;
+      stale?: boolean;
+      reason?: string;
+    }>
+  ): Promise<
+    | { ok: true }
+    | { ok: false; conflict: true; result?: never }
+    | {
+        ok: false;
+        conflict: false;
+        result: { ok: boolean; skipped?: boolean; stale?: boolean; reason?: string };
+      }
+  > {
+    if (this.isDeleting(sessionId)) {
+      return { ok: false, conflict: true };
+    }
+
+    this.markDeleting(sessionId);
+    try {
+      const result = await persistWipe();
+      if (!result.ok || result.skipped || result.stale) {
+        return { ok: false, conflict: false, result };
+      }
+
+      const inst = this.activeInstances.get(sessionId);
+      if (inst) {
+        inst.stopTempLoops();
+        inst.invalidateConfigCache();
+      }
+      return { ok: true };
     } finally {
       this.unmarkDeleting(sessionId);
     }

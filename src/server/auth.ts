@@ -14,7 +14,7 @@ import {
   registerUser,
   setUserAdminAndPassword
 } from './db.js';
-import type { AuthUser, BotSession } from '../types.js';
+import type { AuthUser, BotSession, TemplateFileName } from '../types.js';
 
 export const SESSION_COOKIE_NAME = 'haxtanx_session';
 export const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -553,7 +553,9 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const SESSION_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const USER_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
-export const ALLOWED_TEMPLATE_FILES = new Set([
+export const MAX_TEMPLATE_CONTENT_LENGTH = 512 * 1024;
+
+export const ALLOWED_TEMPLATE_FILES = new Set<TemplateFileName>([
   'hater.txt',
   'lpc.txt',
   'mon.txt',
@@ -594,10 +596,35 @@ export function validateUserId(raw: unknown): string | null {
   return USER_ID_RE.test(trimmed) ? trimmed : null;
 }
 
-export function validateTemplateFileName(raw: unknown): string | null {
+export function validateTemplateFileName(raw: unknown): TemplateFileName | null {
   if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
+  const trimmed = raw.trim() as TemplateFileName;
   return ALLOWED_TEMPLATE_FILES.has(trimmed) ? trimmed : null;
+}
+
+export function normalizeTemplateContent(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  if (raw.length > MAX_TEMPLATE_CONTENT_LENGTH || Buffer.byteLength(raw, 'utf8') > MAX_TEMPLATE_CONTENT_LENGTH) {
+    return null;
+  }
+  return raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+}
+
+export function sanitizeTemplateFiles(raw: unknown): BotSession['templateFiles'] | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const clean: Partial<Record<TemplateFileName, string>> = {};
+  let hasEntry = false;
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const validName = validateTemplateFileName(key);
+    if (!validName) continue;
+    const normalized = normalizeTemplateContent(value);
+    if (normalized === null) continue;
+    clean[validName] = normalized;
+    hasEntry = true;
+  }
+  return hasEntry ? clean : undefined;
 }
 
 function isStringArray(val: unknown): val is string[] {
@@ -676,6 +703,13 @@ export function sanitizeSessionUpdateFields(raw: unknown): Partial<BotSession> |
   }
   if (isStringArray(input.tempTexts)) {
     clean.tempTexts = input.tempTexts.slice(0, 200).map(s => s.slice(0, 4000));
+  }
+
+  if (input.templateFiles !== undefined) {
+    const cleanTemplates = sanitizeTemplateFiles(input.templateFiles);
+    if (cleanTemplates) {
+      clean.templateFiles = cleanTemplates;
+    }
   }
 
   if (Array.isArray(input.leakImages)) {
