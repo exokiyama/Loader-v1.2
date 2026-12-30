@@ -14,6 +14,57 @@ test('normalizes Pakistan local and international phone formats', () => {
   assert.equal(normalizeBanCheckNumber('03ABC1234567'), null);
 });
 
+test('parses the supplied ACTIVE and BANNED API examples', async () => {
+  const active = await checkBanStatus('923287573267', 'test-secret', async () =>
+    new Response(JSON.stringify({
+      owner: 'SILENT TECH',
+      status: 'success',
+      plan: 'FREE 🥉',
+      bot_partner: 'SILENT MD (pakidev.com)',
+      data: {
+        owner: 'SILENT TECH',
+        number: '923287573267',
+        status: 'ACTIVE',
+        isBanned: false,
+        reason: 'incorrect',
+        violation_code: null,
+        violation_type: null,
+        partner: 'SILENT MD (pakidev.com)'
+      }
+    }), { status: 200 })
+  );
+  assert.equal(active.status, 'ACTIVE');
+  assert.equal(active.isBanned, false);
+  assert.equal(active.reason, 'incorrect');
+  const activeReport = formatBanCheckReport(active);
+  assert.match(activeReport, /Owner: 𝑯𝑨𝑿𝑻𝑨𝑵𝑿/);
+  assert.match(activeReport, /WhatsApp Status: ACTIVE/);
+  assert.doesNotMatch(activeReport, /SILENT TECH|FREE|SILENT MD/);
+
+  const banned = await checkBanStatus('923294288735', 'test-secret', async () =>
+    new Response(JSON.stringify({
+      owner: 'SILENT TECH',
+      status: 'success',
+      plan: 'FREE 🥉',
+      bot_partner: 'SILENT MD (pakidev.com)',
+      data: {
+        owner: 'SILENT TECH',
+        number: '923294288735',
+        status: 'BANNED',
+        isBanned: true,
+        reason: 'blocked',
+        violation_code: '14',
+        violation_type: 'Banned - Review Not Requested (Violation 14)',
+        partner: 'SILENT MD (pakidev.com)'
+      }
+    }), { status: 200 })
+  );
+  assert.equal(banned.status, 'BANNED');
+  assert.equal(banned.violation_code, '14');
+  assert.equal(banned.violation_type, 'Banned - Review Not Requested (Violation 14)');
+  assert.match(formatBanCheckReport(banned), /WhatsApp Status: BANNED/);
+});
+
 test('returns only a validated ACTIVE verdict', async () => {
   const result = await checkBanStatus('03001234567', 'test-secret', async () =>
     new Response(JSON.stringify({ status: 'success', data: { status: 'ACTIVE', isBanned: false, reason: 'incorrect', violation_code: null, violation_type: null } }), { status: 200 })
@@ -51,7 +102,7 @@ test('rejects contradictory, incomplete, and malformed API responses', async () 
       checkBanStatus('923001234567', 'test-secret', async () =>
         new Response(JSON.stringify(payload), { status: 200 })
       ),
-      /invalid|contradictory/i
+      /invalid|contradictory|not successful/i
     );
   }
   await assert.rejects(
