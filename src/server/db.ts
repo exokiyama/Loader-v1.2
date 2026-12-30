@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { BotSession, LogEntry, TemplateFileName } from '../types.js';
+import { retainOperationalLogs } from './logRetention.js';
 
 const { Pool } = pg;
 
@@ -1870,7 +1871,16 @@ export async function getLogs(sessionId: string, limitAmount = 50): Promise<LogE
     try {
       const res = await withRetry(
         () => pgPool!.query(
-          'SELECT * FROM bot_logs WHERE session_id = $1 ORDER BY timestamp DESC LIMIT $2',
+          `SELECT id, timestamp, level, message FROM (
+             SELECT id, timestamp, level, message,
+               ROW_NUMBER() OVER (
+                 ORDER BY CASE WHEN level IN ('error', 'warn', 'success', 'sys', 'cmd') THEN 0 ELSE 1 END,
+                   timestamp DESC, id DESC
+               ) AS retention_rank
+             FROM bot_logs WHERE session_id = $1
+           ) ranked
+           WHERE retention_rank <= $2
+           ORDER BY timestamp DESC, id DESC`,
           [sessionId, limitAmount]
         ),
         'getLogs'
@@ -1904,12 +1914,21 @@ export async function addLog(sessionId: string, entry: LogEntry, expectedLifecyc
     if (pgPool) {
       await withRetry(async () => {
         await pgPool!.query('INSERT INTO bot_logs (id, session_id, level, message, timestamp) VALUES ($1, $2, $3, $4, $5)', [entry.id, sessionId, entry.level, entry.message, entry.timestamp]);
-        await pgPool!.query(`DELETE FROM bot_logs WHERE session_id = $1 AND (timestamp < $2 OR id NOT IN (SELECT id FROM bot_logs WHERE session_id = $1 ORDER BY timestamp DESC LIMIT $3))`, [sessionId, cutoff, MAX_SESSION_LOGS]);
+        await pgPool!.query(
+          `DELETE FROM bot_logs
+           WHERE session_id = $1 AND id NOT IN (
+             SELECT id FROM bot_logs WHERE session_id = $1 AND timestamp >= $2
+             ORDER BY CASE WHEN level IN ('error', 'warn', 'success', 'sys', 'cmd') THEN 0 ELSE 1 END,
+               timestamp DESC, id DESC
+             LIMIT $3
+           )`,
+          [sessionId, cutoff, MAX_SESSION_LOGS]
+        );
       }, 'addLog', 3, () => !sessionDeleting.has(sessionId) && !isLifecycleStale(sessionId, expectedLifecycleEpoch));
       return;
     }
     const previous = localDb.bot_logs[sessionId] ? [...localDb.bot_logs[sessionId]] : undefined;
-    localDb.bot_logs[sessionId] = [...(localDb.bot_logs[sessionId] || []), entry].filter(x => x.timestamp >= cutoff).sort((a,b) => a.timestamp-b.timestamp).slice(-MAX_SESSION_LOGS);
+    localDb.bot_logs[sessionId] = retainOperationalLogs([...(localDb.bot_logs[sessionId] || []), entry], MAX_SESSION_LOGS, Date.now(), SESSION_LOG_RETENTION_MS);
     if (!saveLocalDb()) {
       if (previous) localDb.bot_logs[sessionId] = previous;
       else delete localDb.bot_logs[sessionId];
@@ -1921,13 +1940,26 @@ export async function addLog(sessionId: string, entry: LogEntry, expectedLifecyc
 export async function pruneSessionLogs(now = Date.now()): Promise<void> {
   const cutoff = now - SESSION_LOG_RETENTION_MS;
   if (pgPool) {
-    await withRetry(() => pgPool!.query(`DELETE FROM bot_logs WHERE timestamp < $1 OR id IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY timestamp DESC) AS position FROM bot_logs) ranked WHERE position > $2)`, [cutoff, MAX_SESSION_LOGS]), 'pruneSessionLogs');
+    await withRetry(() => pgPool!.query(
+      `DELETE FROM bot_logs
+       WHERE timestamp < $1 OR id IN (
+         SELECT id FROM (
+           SELECT id, ROW_NUMBER() OVER (
+             PARTITION BY session_id
+             ORDER BY CASE WHEN level IN ('error', 'warn', 'success', 'sys', 'cmd') THEN 0 ELSE 1 END,
+               timestamp DESC, id DESC
+           ) AS position
+           FROM bot_logs WHERE timestamp >= $1
+         ) ranked WHERE position > $2
+       )`,
+      [cutoff, MAX_SESSION_LOGS]
+    ), 'pruneSessionLogs');
     return;
   }
   const previous = localDb.bot_logs;
   const next: Record<string, LogEntry[]> = {};
   for (const [id, entries] of Object.entries(previous)) {
-    const kept = entries.filter(x => x.timestamp >= cutoff).sort((a,b) => a.timestamp-b.timestamp).slice(-MAX_SESSION_LOGS);
+    const kept = retainOperationalLogs(entries, MAX_SESSION_LOGS, now, SESSION_LOG_RETENTION_MS);
     if (kept.length) next[id] = kept;
   }
   localDb.bot_logs = next;
