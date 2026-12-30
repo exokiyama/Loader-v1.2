@@ -591,7 +591,7 @@ app.post('/api/supabase/sessions/create', requireAuth, requireCsrf, async (req: 
       delays: sanitized.delays || { ment: 10, leak: 30 },
       stats: { msgs: 0, replies: 0, cmds: 0, start: Date.now() },
       allowedGroups: sanitized.allowedGroups ?? null,
-      responseTexts: sanitized.responseTexts || ['Hello! I am currently busy.'],
+      responseTexts: sanitized.responseTexts || ['TERI AMA KA BHOSDA MAAR DE KYA YE TERA BAAP CHAKKE 😂'],
       prefix: sanitized.prefix || '%',
       haterNames: sanitized.haterNames || [],
       owners: sanitized.owners || [],
