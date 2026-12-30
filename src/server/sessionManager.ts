@@ -916,9 +916,9 @@ export class WhatsAppBotInstance {
         if (generation !== this.connectGeneration || update?.action !== 'remove') return;
         const botJids = [normalizeJid(sock.user?.id), normalizeJid(sock.user?.lid)].filter(Boolean);
         const removedJids = Array.isArray(update?.participants)
-          ? update.participants.map((jid: unknown) => typeof jid === 'string' ? normalizeJid(jid) : null).filter(Boolean)
+          ? update.participants.map((jid: unknown) => typeof jid === 'string' ? normalizeJid(jid) : null).filter((jid: string | null): jid is string => Boolean(jid))
           : [];
-        if (typeof update?.id === 'string' && isJidGroup(update.id) && removedJids.some((jid: string) => botJids.includes(jid))) {
+        if (typeof update?.id === 'string' && isJidGroup(update.id) && removedJids.some(jid => botJids.includes(jid))) {
           await this.stopChatLoops(update.id);
         }
       });
@@ -1368,6 +1368,9 @@ export class WhatsAppBotInstance {
     if (tempTimer) clearInterval(tempTimer);
     this.tempIntervals.delete(chatJid);
     this.stopHxLoop(chatJid);
+    this.hxCooldownUntil.delete(chatJid);
+    this.lpcLastSentByChat.delete(chatJid);
+    this.lpcFooterCounts.delete(chatJid);
     this.cancelActiveLpc(chatJid);
     if (this.haxChatJid === chatJid) {
       this.isHaxRunning = false;
@@ -2428,8 +2431,8 @@ export class WhatsAppBotInstance {
           const secs = parseInt(secsStr, 10);
           
           const allowedTypes = ['ment', 'hax', 'lpc', 'leak', 'htr', 'temp', 'hx'];
-          if (!type || !allowedTypes.includes(type) || !Number.isInteger(secs) || secs <= 0 || secs > 3600) {
-            return reply(`❌ Usage: ${prefix}set del [ment|hax|lpc|leak|htr|temp|hx] [1-3600 seconds]\nExample: ${prefix}set del hx 30`);
+          if (!type || !allowedTypes.includes(type) || !Number.isInteger(secs) || secs < 10 || secs > 3600) {
+            return reply(`❌ Usage: ${prefix}set del [ment|hax|lpc|leak|htr|temp|hx] [10-3600 seconds]\nExample: ${prefix}set del hx 30`);
           }
           
           const updatedDelays = {
