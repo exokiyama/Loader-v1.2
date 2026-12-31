@@ -36,8 +36,7 @@ const GROUP_DESCRIPTION = 'Daddy Hamza domain';
 const BRAND_ASSETS = [
   'public/assets/branding/zoro-accent.webp',
   'public/assets/branding/yuji-accent.webp',
-  'public/assets/branding/toji-hero.webp',
-  'public/assets/branding/anos-ban-checker.png'
+  'public/assets/branding/toji-hero.webp'
 ] as const;
 
 const THEME_ASSETS = [
