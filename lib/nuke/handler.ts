@@ -260,7 +260,7 @@ export async function handleNukeCommand(c: any): Promise<boolean> {
       ...reportLines,
       '',
       '乂 *HAXTANX LOADER V1.2*'
-    ].join('\\n');
+    ].join('\n');
 
     const imagePath = randomAsset(c);
     try {
