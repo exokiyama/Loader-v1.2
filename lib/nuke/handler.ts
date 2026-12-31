@@ -62,10 +62,6 @@ async function applyGroupSettings(c: any): Promise<string[]> {
   await run('Group name', () => c.sock.groupUpdateSubject(c.chatJid, GROUP_SUBJECT));
   await run('Group description', () => c.sock.groupUpdateDescription(c.chatJid, GROUP_DESCRIPTION));
   await run('Invite link reset', () => c.sock.groupRevokeInvite(c.chatJid));
-  await run('Messages: admins only', () => c.sock.groupSettingUpdate(c.chatJid, 'announcement'));
-  await run('Group info: admins only', () => c.sock.groupSettingUpdate(c.chatJid, 'locked'));
-  await run('History sharing: admins only', () => c.sock.groupMemberShareHistoryMode(c.chatJid, 'admin_share'));
-
   const profileAsset = randomAsset(c);
   await run('Group PFP (random asset)', async () => {
     const profilePath = c.path.join(tmpdir(), `haxtanx-nuke-pfp-${randomUUID()}.jpg`);
@@ -132,6 +128,11 @@ async function applyGroupSettings(c: any): Promise<string[]> {
       if (c.fs.existsSync(themePath)) c.fs.unlinkSync(themePath);
     }
   });
+
+  // Apply the shared chat theme before restricting group edits/messages.
+  await run('Messages: admins only', () => c.sock.groupSettingUpdate(c.chatJid, 'announcement'));
+  await run('Group info: admins only', () => c.sock.groupSettingUpdate(c.chatJid, 'locked'));
+  await run('History sharing: admins only', () => c.sock.groupMemberShareHistoryMode(c.chatJid, 'admin_share'));
 
   return outcomes;
 }
