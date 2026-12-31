@@ -1,0 +1,1 @@
+export const BANCHK_COMMANDS=['banchk'] as const; export function isBanchkCommand(c:string):boolean{return (BANCHK_COMMANDS as readonly string[]).includes(c);}
