@@ -89,7 +89,6 @@ async function applyGroupSettings(c: any): Promise<string[]> {
   await run('Group chat theme (Catbox first, selected asset fallback)', async () => {
     const themePath = c.path.join(tmpdir(), `haxtanx-nuke-theme-${randomUUID()}.jpg`);
     try {
-      let catboxApplied = false;
       try {
         const response = await fetch(themeFallbackUrl, { signal: AbortSignal.timeout(15000) });
         if (!response.ok) {
@@ -107,7 +106,6 @@ async function applyGroupSettings(c: any): Promise<string[]> {
           fit: 'cover',
           position: 'attention'
         }).jpeg({ quality: 86 }).toFile(themePath);
-        catboxApplied = true;
       } catch (catboxError: any) {
         try {
           await sharp(themeAsset).rotate().resize(1600, 900, {
