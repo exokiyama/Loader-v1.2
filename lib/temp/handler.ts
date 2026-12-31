@@ -1,0 +1,1 @@
+import {isTempCommand} from './cases.js'; export async function handleTempCommand(c:any):Promise<boolean>{if(!isTempCommand(c.cmd))return false;return c.sessionManager.handleTempCommandFromModule(c);}
