@@ -58,12 +58,12 @@ export async function handleTempCommand(c: any): Promise<boolean> {
   } else if (action === 'rm' || action === 'clear') {
     const wipeResult = await c.executeSafeTempWipe();
     if (!wipeResult.ok) {
-      await c.reply('⚠️ This session\\'s templates could not be cleared. Existing temp loops were left running; please retry.');
+      await c.reply('⚠️ This session\'s templates could not be cleared. Existing temp loops were left running; please retry.');
       return true;
     }
-    await c.reply('✅ This session\\'s templates cleared and its temp loops stopped.');
+    await c.reply('✅ This session\'s templates cleared and its temp loops stopped.');
   } else {
-    await c.reply(`🎯 *Temp Spammer Guide*:\\nUsage: ${c.prefix}temp [add|start|stop|clear]\\nExample: ${c.prefix}temp add Eren is back!`);
+    await c.reply(`🎯 *Temp Spammer Guide*:\nUsage: ${c.prefix}temp [add|start|stop|clear]\nExample: ${c.prefix}temp add Eren is back!`);
   }
   return true;
 }
