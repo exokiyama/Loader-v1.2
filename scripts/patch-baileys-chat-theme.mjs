@@ -23,9 +23,13 @@ await replaceRequired(messagesPath, source => {
     next = next.replace(importLine[0], importLine[0] + "\nimport { prepareChatThemeMessage } from './chat-theme.js';");
   }
   if (!next.includes('prepareChatThemeMessage(message.chatTheme, options)')) {
-    const branch = /}\\s*else if\\s*\\(\\s*hasNonNullishProperty\\(message, ['"]interactive['"]\\)\\s*\\)\\s*\\{/;
-    if (!branch.test(next)) throw new Error('Baileys chat message branch anchor not found');
-    next = next.replace(branch, "} else if (hasNonNullishProperty(message, 'chatTheme')) {\\n\\t\\tm.protocolMessage = await prepareChatThemeMessage(message.chatTheme, options)\\n\\t} else if (hasNonNullishProperty(message, 'interactive')) {");
+    const condition = /hasNonNullishProperty\\(message,\\s*(['"])interactive\\1\\)/;
+    if (!condition.test(next)) {
+      const matches = [...next.matchAll(/interactive/g)].slice(0, 5).map(match => next.slice(Math.max(0, match.index - 100), match.index + 120));
+      throw new Error('Baileys interactive content condition not found: ' + matches.join(' | '));
+    }
+    next = next.replace(condition, "hasNonNullishProperty(message, 'chatTheme')) {\\n\\t\\tm.protocolMessage = await prepareChatThemeMessage(message.chatTheme, options)\\n\\t} else if (hasNonNullishProperty(message, 'interactive')");
+
   }
   return next;
 }, 'message generation');
