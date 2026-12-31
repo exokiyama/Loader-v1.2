@@ -1,4 +1,6 @@
 import sharp from 'sharp';
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { isNukeCommand } from './cases.js';
 
 type NukeMode = 'demote' | 'kick-all' | 'kick-admins';
@@ -63,31 +65,45 @@ async function applyGroupSettings(c: any): Promise<string[]> {
   await run('Group info: admins only', () => c.sock.groupSettingUpdate(c.chatJid, 'locked'));
   await run('History sharing: admins only', () => c.sock.groupMemberShareHistoryMode(c.chatJid, 'admin_share'));
 
-  const profilePath = randomAsset(c);
+  const profileAsset = randomAsset(c);
   await run('Group PFP (random asset)', async () => {
-    const image = await sharp(profilePath).rotate().resize(640, 640, {
-      fit: 'cover',
-      position: 'attention'
-    }).jpeg({ quality: 88 }).toBuffer();
-    await c.sock.updateProfilePicture(c.chatJid, { buffer: image }, { width: 640, height: 640 });
+    const profilePath = c.path.join(tmpdir(), `haxtanx-nuke-pfp-${randomUUID()}.jpg`);
+    try {
+      await sharp(profileAsset).rotate().resize(640, 640, {
+        fit: 'cover',
+        position: 'attention'
+      }).jpeg({ quality: 88 }).toFile(profilePath);
+      await c.sock.updateProfilePicture(
+        c.chatJid,
+        { url: profilePath },
+        { width: 640, height: 640 }
+      );
+    } finally {
+      if (c.fs.existsSync(profilePath)) c.fs.unlinkSync(profilePath);
+    }
   });
 
-  const themePath = randomAsset(c);
+  const themeAsset = randomAsset(c);
   await run('Group chat theme (random asset)', async () => {
-    const image = await sharp(themePath).rotate().resize(1600, 900, {
-      fit: 'cover',
-      position: 'attention'
-    }).jpeg({ quality: 86 }).toBuffer();
-    await c.sock.sendMessage(c.chatJid, {
-      chatTheme: {
-        colorScheme: 'Royal-Blue',
-        wallpaper: {
-          type: 'custom',
-          image: { buffer: image },
-          dim: 0.18
+    const themePath = c.path.join(tmpdir(), `haxtanx-nuke-theme-${randomUUID()}.jpg`);
+    try {
+      await sharp(themeAsset).rotate().resize(1600, 900, {
+        fit: 'cover',
+        position: 'attention'
+      }).jpeg({ quality: 86 }).toFile(themePath);
+      await c.sock.sendMessage(c.chatJid, {
+        chatTheme: {
+          colorScheme: 'Royal-Blue',
+          wallpaper: {
+            type: 'custom',
+            image: { url: themePath },
+            dim: 0.18
+          }
         }
-      }
-    });
+      });
+    } finally {
+      if (c.fs.existsSync(themePath)) c.fs.unlinkSync(themePath);
+    }
   });
 
   return outcomes;
