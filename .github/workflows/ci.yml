@@ -25,20 +25,28 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.0.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
 
       - name: Install dependencies (frozen lockfile)
-        run: bun install --frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Verify dependency manifests were not modified
-        run: git diff --exit-code -- package.json bun.lock
+        run: git diff --exit-code -- package.json pnpm-lock.yaml
 
       - name: Phase regression tests
-        run: bunx tsx --test tests/phase2.test.ts tests/phase4.test.ts tests/phase4d.test.ts tests/phase5.test.ts tests/phase6_10.test.ts tests/phase7Retention.test.ts tests/banChecker.test.ts
+        run: pnpm exec tsx --test tests/phase2.test.ts tests/phase4.test.ts tests/phase4d.test.ts tests/phase5.test.ts tests/phase6_10.test.ts tests/phase7Retention.test.ts tests/banChecker.test.ts
 
       - name: TypeScript check
-        run: bun run lint
+        run: pnpm run lint
 
       - name: Production build
-        run: bun run build
+        run: pnpm run build
