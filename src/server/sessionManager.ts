@@ -60,6 +60,7 @@ import {
 } from './botFormatter.js';
 import { checkBanStatus, formatBanCheckReport, normalizeBanCheckNumber } from './banChecker.js';
 import { handlePingCommand } from '../../lib/ping/index.js';
+import { handleStatsCommand } from '../../lib/stats/index.js';
 
 // Local DB wrapper matching existing session/log helper signatures
 const db = {};
@@ -2539,7 +2540,7 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
       }
 
       case 'stats': {
-        const { caption, body } = formatStatsMessage({
+        await handleStatsCommand({
           sessionName: config.name,
           sessionId: this.sessionId,
           prefix: config.prefix || '%',
@@ -2552,9 +2553,9 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
           ownersCount: config.owners?.length || 0,
           textsCount: config.responseTexts?.length || 0,
           hatersCount: config.haterNames?.length || 0,
-          activeLoops: getActiveLoopCount()
+          activeLoops: getActiveLoopCount(),
+          replyWithBrandingImage
         });
-        await replyWithBrandingImage(caption, body);
         break;
       }
 
