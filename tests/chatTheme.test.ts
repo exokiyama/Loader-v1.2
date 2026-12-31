@@ -207,3 +207,38 @@ test('chatTheme cleans up encrypted temp file when upload fails and validates in
     if (capturedEncPath) fs.rmSync(capturedEncPath, { force: true });
   }
 });
+
+test('chatTheme auto-syncs settingTimestampMs with serverTimeOffsetMs and awaits server ACK', async () => {
+  const offsetMs = -600_000;
+  const before = Date.now();
+  const shiftedMsg = await generateWAMessageContent(
+    { chatTheme: { colorScheme: 'Royal-Blue' } } as any,
+    { jid: '120363000000000001@g.us', serverTimeOffsetMs: offsetMs } as any
+  );
+  const after = Date.now();
+  const ts = Number(shiftedMsg.protocolMessage?.chatThemeSetting?.settingTimestampMs);
+  assert.ok(ts >= before + offsetMs - 10 && ts <= after + offsetMs + 10, `expected offset timestamp, got ${ts}`);
+
+  const invalidOffsetBefore = Date.now();
+  const fallbackMsg = await generateWAMessageContent(
+    { chatTheme: { colorScheme: 'Royal-Blue' } } as any,
+    { jid: '120363000000000001@g.us', serverTimeOffsetMs: Number.NaN } as any
+  );
+  const invalidOffsetAfter = Date.now();
+  const fallbackTs = Number(fallbackMsg.protocolMessage?.chatThemeSetting?.settingTimestampMs);
+  assert.ok(fallbackTs >= invalidOffsetBefore && fallbackTs <= invalidOffsetAfter);
+
+  const socketSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'node_modules/@whiskeysockets/baileys/lib/Socket/socket.js'),
+    'utf8'
+  );
+  assert.match(socketSrc, /getServerTimeOffsetMs:\s*\(\)\s*=>\s*serverTimeOffsetMs/);
+
+  const sendSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'node_modules/@whiskeysockets/baileys/lib/Socket/messages-send.js'),
+    'utf8'
+  );
+  assert.match(sendSrc, /serverTimeOffsetMs:\s*getServerTimeOffsetMs\?\.\(\)/);
+  assert.match(sendSrc, /isChatThemeMsg\s*\?\s*\{\s*awaitServerAck:\s*true\s*\}/);
+});
+

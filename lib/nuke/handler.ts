@@ -55,7 +55,10 @@ async function applyGroupSettings(c: any): Promise<string[]> {
       await action();
       outcomes.push(`✓ ${label}`);
     } catch (error: any) {
-      outcomes.push(`✗ ${label}: ${String(error?.message || 'failed').slice(0, 90)}`);
+      const code = error?.output?.statusCode;
+      const base = String(error?.message || 'failed');
+      const detail = code && !base.includes(String(code)) ? `${base} (code ${code})` : base;
+      outcomes.push(`✗ ${label}: ${detail.slice(0, 90)}`);
     }
   };
 

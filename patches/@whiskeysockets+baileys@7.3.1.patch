@@ -28,6 +28,65 @@ diff --git a/lib/Defaults/index.js b/lib/Defaults/index.js
      product: 'Image',
      ptt: 'Audio',
      sticker: 'Image',
+diff --git a/lib/Socket/messages-send.js b/lib/Socket/messages-send.js
+--- a/lib/Socket/messages-send.js
++++ b/lib/Socket/messages-send.js
+@@ -212,7 +212,7 @@
+     /** the last recipients of each chat, so messages to the same people share one set */
+     const lastRecipients = new LRUCache({ max: 256 });
+     const sock = makeNewsletterSocket(config);
+-    const { ev, authState, messageMutex, signalRepository, upsertMessage, query, fetchPrivacySettings, sendNode, groupMetadata, groupToggleEphemeral, registerSocketEndHandler, registerConnectionEndHandler, refreshMediaConn, getMediaHost, messageSecretStore } = sock;
++    const { ev, authState, messageMutex, signalRepository, upsertMessage, query, fetchPrivacySettings, sendNode, groupMetadata, groupToggleEphemeral, registerSocketEndHandler, registerConnectionEndHandler, refreshMediaConn, getMediaHost, getServerTimeOffsetMs, messageSecretStore } = sock;
+     const getLIDForPN = signalRepository.lidMapping.getLIDForPN.bind(signalRepository.lidMapping);
+     const userDevicesCache = config.userDevicesCache ||
+         new NodeCache({
+@@ -2520,6 +2520,7 @@
+                     upload: waUploadToServer,
+                     mediaCache: config.mediaCache,
+                     options: config.options,
++                    serverTimeOffsetMs: getServerTimeOffsetMs?.(),
+                     messageId: generateMessageIDV2(sock.user?.id),
+                     ...options
+                 };
+@@ -2548,6 +2549,7 @@
+                 const isEventMsg = 'event' in content && !!content.event;
+                 const isPinMsg = 'pin' in content && !!content.pin;
+                 const isPollMessage = 'poll' in content && !!content.poll;
++                const isChatThemeMsg = 'chatTheme' in content && content.chatTheme !== undefined && content.chatTheme !== null;
+                 const additionalAttributes = {};
+                 const additionalNodes = [];
+                 // required for delete
+@@ -2648,7 +2650,7 @@
+                         newsletterReactionServerId,
+                         newsletterReactionTargetId,
+                         // a scheduled message is accepted only once the server acks it
+-                        ...(scheduled ? { awaitServerAck: true, encMediaType } : {})
++                        ...(scheduled ? { awaitServerAck: true, encMediaType } : isChatThemeMsg ? { awaitServerAck: true } : {})
+                     });
+                 }
+                 catch (error) {
+diff --git a/lib/Socket/socket.d.ts b/lib/Socket/socket.d.ts
+--- a/lib/Socket/socket.d.ts
++++ b/lib/Socket/socket.d.ts
+@@ -51,6 +51,7 @@
+     getMediaHost: () => string;
+     requestPairingCode: (phoneNumber: string, customPairingCode?: string) => Promise<string>;
+     updateServerTimeOffset: ({ attrs }: BinaryNode) => void;
++    getServerTimeOffsetMs: () => number;
+     sendUnifiedSession: () => Promise<void>;
+     wamBuffer: BinaryInfo;
+     /** Waits for the connection to WA to reach a state */
+diff --git a/lib/Socket/socket.js b/lib/Socket/socket.js
+--- a/lib/Socket/socket.js
++++ b/lib/Socket/socket.js
+@@ -1554,6 +1554,7 @@
+         getMediaHost,
+         requestPairingCode,
+         updateServerTimeOffset,
++        getServerTimeOffsetMs: () => serverTimeOffsetMs,
+         sendUnifiedSession,
+         wamBuffer: publicWAMBuffer,
+         /** Waits for the connection to WA to reach a state */
 diff --git a/lib/Utils/messages.js b/lib/Utils/messages.js
 --- a/lib/Utils/messages.js
 +++ b/lib/Utils/messages.js
@@ -40,7 +99,7 @@ diff --git a/lib/Utils/messages.js b/lib/Utils/messages.js
  import { sha256 } from './crypto.js';
  import { generateMessageIDV2, getKeyAuthor, unixTimestampSeconds } from './generics.js';
  import { hasGroupStatusWrapper, isGroupStatusAddon, wrapGroupStatusMessage } from './group-status.js';
-@@ -347,6 +347,81 @@
+@@ -347,6 +347,82 @@
  function hasOptionalProperty(obj, key) {
      return typeof obj === 'object' && obj !== null && key in obj && obj[key] !== null;
  }
@@ -49,7 +108,8 @@ diff --git a/lib/Utils/messages.js b/lib/Utils/messages.js
 +    if (!jid || (!isJidGroup(jid) && !isPnUser(jid) && !isLidUser(jid)) || isJidBot(jid)) {
 +        throw new Boom('Chat themes can only be set in individual chats and groups', { statusCode: 400 });
 +    }
-+    const settingTimestampMs = Date.now();
++    const serverOffsetMs = Number.isFinite(options.serverTimeOffsetMs) ? options.serverTimeOffsetMs : 0;
++    const settingTimestampMs = Math.round(Date.now() + serverOffsetMs);
 +    if (theme === false) {
 +        return {
 +            type: proto.Message.ProtocolMessage.Type.CHAT_THEME_SETTING,
@@ -122,7 +182,7 @@ diff --git a/lib/Utils/messages.js b/lib/Utils/messages.js
  export const generateWAMessageContent = async (message, options) => {
      var _a, _b;
      let m = {};
-@@ -663,6 +738,9 @@
+@@ -663,6 +739,9 @@
      else if (hasNonNullishProperty(message, 'pollVote') || hasNonNullishProperty(message, 'eventResponse')) {
          throw new Boom('pollVote and eventResponse can only be sent through sendMessage', { statusCode: 400 });
      }
