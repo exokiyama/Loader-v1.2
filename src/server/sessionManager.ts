@@ -61,6 +61,8 @@ import {
 import { checkBanStatus, formatBanCheckReport, normalizeBanCheckNumber } from './banChecker.js';
 import { handlePingCommand } from '../../lib/ping/index.js';
 import { handleStatsCommand } from '../../lib/stats/index.js';
+import { handleRemoveMtxtCommand } from '../../lib/rmmtxt/index.js';
+import { handleAddHaterCommand } from '../../lib/addhater/index.js';
 import { handleRemoveHatxtCommand } from '../../lib/rmhatxt/index.js';
 import { handleAddMtxtCommand } from '../../lib/addmtxt/index.js';
 import { handleLeaveCommand } from '../../lib/leave/index.js';
@@ -2034,23 +2036,22 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
       }
 
       case 'rmmtxt': {
-        const content = args.slice(1).join(' ').trim();
-        if (!content) return reply('❌ Specify EXACT text to remove from mon.txt.');
-        const saveRes = await this.mutateSessionTemplateLines('mon.txt', lines => lines.filter(l => l !== content));
-        if (!saveRes.ok || saveRes.skipped || saveRes.stale) {
-          await reply('⚠️ Failed to update mon.txt for this session. Please retry.');
-          break;
-        }
-        await reply('✅ Removed line from this session\'s mon.txt.');
+        await handleRemoveMtxtCommand({
+          content: args.slice(1).join(' ').trim(),
+          mutateSessionTemplateLines: (fileName, mutate) => this.mutateSessionTemplateLines(fileName, mutate),
+          reply
+        });
         break;
       }
 
       case 'addhater': {
-        const name = args.slice(1).join(' ').trim();
-        if (!name) return reply('❌ Specify hater nickname or tag.');
-        const updated = Array.from(new Set([...(config.haterNames || []), name]));
-        await updateDoc(sessionRef, { haterNames: updated });
-        await reply(`✅ Added *${name}* to our targets.`);
+        await handleAddHaterCommand({
+          name: args.slice(1).join(' ').trim(),
+          haterNames: config.haterNames || [],
+          sessionRef,
+          updateDoc,
+          reply
+        });
         break;
       }
 
