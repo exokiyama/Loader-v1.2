@@ -13,7 +13,7 @@ export async function handleHxCommand(c: any): Promise<boolean> {
   let payload = alignedCommandText.slice(c.prefix.length + 2);
   if (/^[ \t\r\n]/.test(payload)) payload = payload.slice(1);
   if (payload.trim().length === 0) {
-    await c.reply(`❌ Usage: ${c.prefix}hx <custom text>\nStop with: ${c.prefix}hx stop\nMaximum 5 sends; interval: ${c.prefix}set del hx <seconds>.`);
+    await c.reply(`❌ Usage: ${c.prefix}hx <custom text>\nStop with: ${c.prefix}hx stop\nInterval (min 5s): ${c.prefix}set del hx <seconds>.`);
     return true;
   }
   if (!c.isConnected || !c.sock) {
@@ -37,24 +37,28 @@ export async function handleHxCommand(c: any): Promise<boolean> {
     return true;
   }
 
+  // Agar pehle se loop chal raha ho to pehle usay stop kar ke naya start karega (bina cooldown ke)
+  if (c.isHxRunCurrent && c.stopHxLoop) {
+    c.stopHxLoop(c.chatJid);
+  }
+
   const started = c.beginHxRun(c.chatJid);
   if (!started.ok) {
-    if (started.reason === 'active') await c.reply(`⚠️ An HX loop is already active. Use ${c.prefix}hx stop first.`);
-    else await c.reply(`⏳ HX cooldown active. Try again in ${started.waitSeconds}s.`);
+    await c.reply(`⚠️ An HX loop is already active. Use ${c.prefix}hx stop first.`);
     return true;
   }
   const runId = started.runId;
   let sentCount = 0;
-  const maxSends = 5;
-  const delaySec = Math.min(3600, Math.max(2, Number(c.config.delays?.hx) || 30));
+  const delaySec = Math.min(3600, Math.max(5, Number(c.config.delays?.hx) || 30));
   const isCurrent = () => c.isHxRunCurrent(c.chatJid, runId);
+
   const sendNext = async (): Promise<void> => {
     if (!isCurrent()) { if (c.isHxRunIdCurrent(runId)) c.stopHxLoop(); return; }
     try {
       sentCount++;
       await c.sendSafe(c.chatJid, { text: `${payload}\n\n_乂 ❥ ${sentCount} 父 ✧_`, mentions: mentions.length ? mentions : undefined }, { quoted: c.msg });
       if (!isCurrent()) return;
-      await c.addLog('success', `[HX] Custom message sent (${sentCount}/${maxSends}).`);
+      await c.addLog('success', `[HX] Custom message sent (#${sentCount}).`);
     } catch (err: any) {
       if (!c.isHxRunIdCurrent(runId)) return;
       await c.addLog('error', `[HX] Send failed: ${err?.message || 'unknown error'}`);
@@ -62,10 +66,10 @@ export async function handleHxCommand(c: any): Promise<boolean> {
       return;
     }
     if (!isCurrent()) return;
-    if (sentCount >= maxSends) { c.stopHxLoop(); return; }
     c.scheduleHxNext(() => { void sendNext(); }, delaySec * 1000);
   };
-  await c.reply(`🚀 HX started: maximum 5 sends, ${delaySec}s interval. Use ${c.prefix}hx stop to stop early.`);
+
+  await c.reply(`🚀 HX continuous loop started (${delaySec}s interval). Use ${c.prefix}hx stop to stop.`);
   await sendNext();
   return true;
 }
