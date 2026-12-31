@@ -6,11 +6,11 @@ const messagesPath = path.join(packageRoot, 'Utils/messages.js');
 const defaultsPath = path.join(packageRoot, 'Defaults/index.js');
 const themePath = path.join(packageRoot, 'Utils/chat-theme.js');
 
-async function replaceRequired(file, transform, label) {
+async function replaceRequired(file, transform, label, validate) {
   const original = await fs.readFile(file, 'utf8');
   const updated = transform(original);
-  if (updated === original && !original.includes('chat-wallpaper-image') && !original.includes('prepareChatThemeMessage')) {
-    throw new Error(`Unable to apply Baileys chat theme patch: ${label}`);
+  if (!validate(updated)) {
+    throw new Error(`Baileys chat theme patch validation failed: ${label}`);
   }
   if (updated !== original) await fs.writeFile(file, updated, 'utf8');
 }
@@ -32,7 +32,10 @@ await replaceRequired(messagesPath, source => {
 
   }
   return next;
-}, 'message generation');
+}, 'message generation', source =>
+  source.includes("from './chat-theme.js'") &&
+  source.includes('prepareChatThemeMessage(message.chatTheme, options)')
+);
 
 await replaceRequired(defaultsPath, source => {
   let next = source;
@@ -47,13 +50,19 @@ await replaceRequired(defaultsPath, source => {
     next = next.replace(keyAnchor, keyAnchor + "\n\t'chat-wallpaper-image': 'Chat Wallpaper',");
   }
   return next;
-}, 'wallpaper media registration');
+}, 'wallpaper media registration', source =>
+  source.includes("'chat-wallpaper-image': '/mms/chat-wallpaper-image'") &&
+  source.includes("'chat-wallpaper-image': 'Chat Wallpaper'")
+);
 
 const themeModule = `import { promises as fs } from 'fs';
 import { proto } from 'protococktail';
 import { encryptedStream } from './messages-media.js';
 
 const CHAT_THEME_SETTING = proto.Message.ProtocolMessage.Type.CHAT_THEME_SETTING;
+if (CHAT_THEME_SETTING === undefined) {
+  throw new Error('This Baileys build does not expose CHAT_THEME_SETTING');
+}
 
 const invalidTheme = message => {
   const error = new Error(message);
