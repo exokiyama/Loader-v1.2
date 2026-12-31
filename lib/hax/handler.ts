@@ -17,7 +17,7 @@ export async function handleHaxCommand(c: any): Promise<boolean> {
     await c.persistActiveLoopsStateForCommand();
     await c.reply('✅ Hax haters work has been terminated.');
   } else {
-    await c.reply(' *Haxtanx Guide*:\\nUsage: `hax start` or `hax stop`\\nManage targets with %addhater <name> and %haters commands.');
+    await c.reply(' *Haxtanx Guide*:\nUsage: `hax start` or `hax stop`\nManage targets with %addhater <name> and %haters commands.');
   }
   return true;
 }
