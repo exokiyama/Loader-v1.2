@@ -124,8 +124,6 @@ test('Phase 5: Protected files and Phase 6 style reference remain intact', () =>
   assert.match(baileysMessages, /prepareChatThemeMessage/, 'Installed Baileys build must include chat theme compatibility patch');
   const baileysDefaults = readText('node_modules/@whiskeysockets/baileys/lib/Defaults/index.js');
   assert.match(baileysDefaults, /chat-wallpaper-image/, 'Installed Baileys build must register the chat wallpaper media type');
-  const baileysMessages = readText('node_modules/@whiskeysockets/baileys/lib/Utils/messages.js');
-  assert.match(baileysMessages, /prepareChatThemeMessage/, 'Installed Baileys build must include chat theme message support');
 
   const bunLockPath = path.join(ROOT, 'bun.lock');
   assert.ok(fs.existsSync(bunLockPath), 'bun.lock must exist');
