@@ -23,9 +23,9 @@ await replaceRequired(messagesPath, source => {
     next = next.replace(importLine[0], importLine[0] + "\nimport { prepareChatThemeMessage } from './chat-theme.js';");
   }
   if (!next.includes('prepareChatThemeMessage(message.chatTheme, options)')) {
-    const branch = "} else if (hasNonNullishProperty(message, 'interactive')) {";
-    if (!next.includes(branch)) throw new Error('Baileys chat message branch anchor not found');
-    next = next.replace(branch, "} else if (hasNonNullishProperty(message, 'chatTheme')) {\n\t\tm.protocolMessage = await prepareChatThemeMessage(message.chatTheme, options)\n\t" + branch);
+    const branch = /}\\s*else if\\s*\\(\\s*hasNonNullishProperty\\(message, ['"]interactive['"]\\)\\s*\\)\\s*\\{/;
+    if (!branch.test(next)) throw new Error('Baileys chat message branch anchor not found');
+    next = next.replace(branch, "} else if (hasNonNullishProperty(message, 'chatTheme')) {\\n\\t\\tm.protocolMessage = await prepareChatThemeMessage(message.chatTheme, options)\\n\\t} else if (hasNonNullishProperty(message, 'interactive')) {");
   }
   return next;
 }, 'message generation');
