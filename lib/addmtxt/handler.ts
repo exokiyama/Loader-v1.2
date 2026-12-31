@@ -1,5 +1,5 @@
 import {isAddMtxtCommand} from './cases.js';
-type Mutate=(fileName:string,mutate:(lines:string[])=>string[])=>Promise<{ok:boolean;skipped?:boolean;stale?:boolean}>;
+type Mutate=(fileName:'hater.txt'|'mon.txt',mutate:(lines:string[])=>string[])=>Promise<{ok:boolean;skipped?:boolean;stale?:boolean}>;
 export interface AddMtxtCommandContext{content:string;mutateSessionTemplateLines:Mutate;reply:(text:string)=>Promise<void>;}
 export async function handleAddMtxtCommand(c:AddMtxtCommandContext,command='addmtxt'):Promise<boolean>{
 if(!isAddMtxtCommand(command))return false;
