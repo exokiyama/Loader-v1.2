@@ -208,7 +208,7 @@ test('Phase 7 & 8: server hardening, DB atomic tmp suffix, connection engine gua
   const dataDir = path.join(ROOT, 'data');
   const dataFiles = fs.existsSync(dataDir) ? fs.readdirSync(dataDir).sort() : [];
   assert.ok(dataFiles.every(name => ['hater.txt', 'htr.txt', 'lpc.txt', 'ment.txt', 'mon.txt'].includes(name)));
-  assert.ok(fs.statSync(path.join(ROOT, 'bun.lock')).size > 0, 'bun.lock must not be empty');
+  assert.ok(fs.statSync(path.join(ROOT, 'pnpm-lock.yaml')).size > 0, 'pnpm-lock.yaml must not be empty');
   const baileysPkg = JSON.parse(read('node_modules/@whiskeysockets/baileys/package.json'));
   assert.equal(baileysPkg.version, '7.3.1');
   assert.ok(fs.existsSync(path.join(ROOT, 'public/assets/aistudio/styles_9d2ae2e7.txt')));
