@@ -1871,6 +1871,7 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
       extractMentionedJids, extractQuotedParticipant, normalizePhoneNumber, extractUserPart, normalizeJid,
       normalizeBanCheckNumber, checkBanStatus, formatBanCheckReport, fs, path, process, env: process.env,
       sendSafe: (jid: string, payload: any, options?: any) => this.sendSafe(jid, payload, options),
+      addLog: (level: string, message: string) => this.addLog(level as any, message),
       sessionManager: this, senderJid, senderPhone, mainOwnerLids,
       stopHaxCommandState: () => { this.isHaxRunning = false; this.haxChatJid = null; if (this.haxTimer) { clearTimeout(this.haxTimer); this.haxTimer = null; } },
       isHaxRunning: () => this.isHaxRunning,
