@@ -1,12 +1,9 @@
 diff --git a/lib/Defaults/index.js b/lib/Defaults/index.js
 --- a/lib/Defaults/index.js
 +++ b/lib/Defaults/index.js
-@@ -105,3 +105,4 @@
- 	sticker: '/mms/image',
- 	'thumbnail-link': '/mms/image',
-+	'chat-wallpaper-image': '/mms/chat-wallpaper-image',
+@@ -1,1 +1,2 @@
  	'product-catalog-image': '/product/image',
-@@ -121,2 +122,3 @@
- 	image: 'Image',
-+	'chat-wallpaper-image': 'Chat Wallpaper',
++	'chat-wallpaper-image': '/mms/chat-wallpaper-image',
+@@ -1,1 +1,2 @@
  	ppic: '',
++	'chat-wallpaper-image': 'Chat Wallpaper',
