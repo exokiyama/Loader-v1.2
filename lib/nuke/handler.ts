@@ -39,7 +39,7 @@ const BRAND_ASSETS = [
   'public/assets/branding/toji-hero.webp'
 ] as const;
 
-const THEME_WALLPAPER = 'public/assets/branding/haxtanx-domain-wallpaper.jpg';
+const THEME_WALLPAPER = 'public/assets/branding/haxtanx-domain-wallpaper.jpeg';
 
 function randomAsset(c: any, assets: readonly string[] = BRAND_ASSETS): string {
   return c.path.resolve(
@@ -81,7 +81,7 @@ async function applyGroupSettings(c: any): Promise<string[]> {
   });
 
   const themeAsset = c.path.resolve(c.process.cwd(), THEME_WALLPAPER);
-  const themeFallbackUrl = 'https://files.catbox.moe/g37ord.jpg';
+  const themeFallbackUrl = 'https://files.catbox.moe/ovkar1.jpeg';
   await run('Group chat theme (Catbox first, selected asset fallback)', async () => {
     const themePath = c.path.join(tmpdir(), `haxtanx-nuke-theme-${randomUUID()}.jpg`);
     try {
@@ -98,13 +98,13 @@ async function applyGroupSettings(c: any): Promise<string[]> {
         if (!imageBuffer.length || imageBuffer.length > 15 * 1024 * 1024) {
           throw new Error('Catbox image is empty or exceeds 15 MB');
         }
-        await sharp(imageBuffer).rotate().resize(1600, 900, {
+        await sharp(imageBuffer).rotate().resize(1080, 1920, {
           fit: 'cover',
           position: 'attention'
         }).jpeg({ quality: 86 }).toFile(themePath);
       } catch (catboxError: any) {
         try {
-          await sharp(themeAsset).rotate().resize(1600, 900, {
+          await sharp(themeAsset).rotate().resize(1080, 1920, {
             fit: 'cover',
             position: 'attention'
           }).jpeg({ quality: 86 }).toFile(themePath);
