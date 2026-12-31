@@ -1,5 +1,5 @@
 import {isRemoveHatxtCommand} from './cases.js';
-type Mutate=(fileName:string,mutate:(lines:string[])=>string[])=>Promise<{ok:boolean;skipped?:boolean;stale?:boolean}>;
+type Mutate=(fileName:'hater.txt'|'mon.txt',mutate:(lines:string[])=>string[])=>Promise<{ok:boolean;skipped?:boolean;stale?:boolean}>;
 export interface RemoveHatxtCommandContext{content:string;mutateSessionTemplateLines:Mutate;reply:(text:string)=>Promise<void>;}
 export async function handleRemoveHatxtCommand(c:RemoveHatxtCommandContext,command='rmhatxt'):Promise<boolean>{
 if(!isRemoveHatxtCommand(command))return false;
