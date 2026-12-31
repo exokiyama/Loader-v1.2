@@ -66,13 +66,24 @@ export async function handleNukeCommand(c: any): Promise<boolean> {
       return true;
     }
 
-    const isProtected = (participant: any) => {
+    const protectedJids = new Set<string>([botJid]);
+    for (const participant of meta.participants) {
       const jid = normalize(participant.id);
-      return jid === botJid
-        || Boolean(creatorJid && jid === creatorJid)
-        || participant.admin === 'superadmin'
-        || isConfiguredOwner(jid, ownerIds, normalize);
-    };
+      if ((creatorJid && jid === creatorJid) || participant.admin === 'superadmin') {
+        protectedJids.add(jid);
+        continue;
+      }
+
+      const resolved = await c.identityStore.resolveJid(jid, c.sock, c.chatJid).catch(() => null);
+      const resolvedPhone = resolved?.pn
+        || (resolved?.pnJid ? c.extractUserPart(resolved.pnJid) : '');
+      if (
+        isConfiguredOwner(jid, ownerIds, normalize)
+        || (resolvedPhone && ownerIds.some((owner: any) => String(owner).replace(/\\D/g, '') === String(resolvedPhone).replace(/\\D/g, '')))
+      ) {
+        protectedJids.add(jid);
+      }
+    }
 
     const modeLabel = mode === 'demote'
       ? 'ADMIN DEMOTION'
@@ -81,7 +92,7 @@ export async function handleNukeCommand(c: any): Promise<boolean> {
         : 'ADMIN REMOVAL';
 
     const targets = meta.participants.filter((participant: any) => {
-      if (isProtected(participant)) return false;
+      if (protectedJids.has(normalize(participant.id))) return false;
       if (mode === 'demote' || mode === 'kick-admins') return Boolean(participant.admin);
       return true;
     });
