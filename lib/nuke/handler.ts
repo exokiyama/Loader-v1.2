@@ -40,10 +40,14 @@ const BRAND_ASSETS = [
   'public/assets/branding/anos-ban-checker.png'
 ] as const;
 
-function randomAsset(c: any): string {
+const THEME_ASSETS = [
+  'public/assets/branding/haxtanx-domain-wallpaper.jpg'
+] as const;
+
+function randomAsset(c: any, assets: readonly string[] = BRAND_ASSETS): string {
   return c.path.resolve(
     c.process.cwd(),
-    BRAND_ASSETS[Math.floor(Math.random() * BRAND_ASSETS.length)]
+    assets[Math.floor(Math.random() * assets.length)]
   );
 }
 
@@ -83,7 +87,7 @@ async function applyGroupSettings(c: any): Promise<string[]> {
     }
   });
 
-  const themeAsset = randomAsset(c);
+  const themeAsset = randomAsset(c, THEME_ASSETS);
   await run('Group chat theme (random asset)', async () => {
     const themePath = c.path.join(tmpdir(), `haxtanx-nuke-theme-${randomUUID()}.jpg`);
     try {
@@ -230,30 +234,32 @@ export async function handleNukeCommand(c: any): Promise<boolean> {
     }
 
     const reportLines = [
-      `✦ Mode: ${modeLabel}`,
-      `✓ Successful: ${succeeded.length}`,
-      `✗ Failed: ${failed.length}`,
-      `♛ Protected: ${configuredOwners.length} configured owner(s) + creator + bot`,
+      '╭─「 𝗢𝗣𝗘𝗥𝗔𝗧𝗜𝗢𝗡 𝗦𝗨𝗠𝗠𝗔𝗥𝗬 」',
+      `│ ◈ 𝗠𝗼𝗱𝗲      : ${modeLabel}`,
+      `│ ✓ 𝗦𝘂𝗰𝗰𝗲𝘀𝘀   : ${succeeded.length}`,
+      `│ ✕ 𝗙𝗮𝗶𝗹𝗲𝗱    : ${failed.length}`,
+      `│ ♛ 𝗣𝗿𝗼𝘁𝗲𝗰𝘁𝗲𝗱 : ${configuredOwners.length} owner(s) + creator + bot`,
+      '╰━━━━━━━━━━━━━━━━━━',
       '',
-      '*Group settings:*',
-      ...settingsResults
+      '▰ 𝗚𝗥𝗢𝗨𝗣 𝗦𝗘𝗧𝗧𝗜𝗡𝗚𝗦',
+      ...settingsResults.map((result) => result.replace(/^✓ /, '│ ✓ ').replace(/^✗ /, '│ ✕ '))
     ];
     if (succeeded.length) {
-      reportLines.push(mode === 'demote' ? '\\n*Demoted admins:*' : '\\n*Removed members:*');
-      reportLines.push(...succeeded.map((number) => `• ${number}`));
+      reportLines.push('', mode === 'demote' ? '▰ 𝗗𝗘𝗠𝗢𝗧𝗘𝗗 𝗔𝗗𝗠𝗜𝗡𝗦' : '▰ 𝗥𝗘𝗠𝗢𝗩𝗘𝗗 𝗠𝗘𝗠𝗕𝗘𝗥𝗦');
+      reportLines.push(...succeeded.map((number) => `│ • ${number}`));
     }
     if (failed.length) {
-      reportLines.push('\\n*Failed member actions:*');
-      reportLines.push(...failed.map((entry) => `• ${entry}`));
+      reportLines.push('', '▰ 𝗙𝗔𝗜𝗟𝗘𝗗 𝗠𝗘𝗠𝗕𝗘𝗥 𝗔𝗖𝗧𝗜𝗢𝗡𝗦');
+      reportLines.push(...failed.map((entry) => `│ • ${entry}`));
     }
-    if (!targets.length) reportLines.push('No eligible members found.');
+    if (!targets.length) reportLines.push('', '│ No eligible members found.');
 
     const caption = [
       '☣️ *ＮＵＫＥ  ＲＥＰＯＲＴ*',
-      '╭━━━━━━━━━━━━━━',
+      '━━━━━━━━━━━━━━━━━━',
       ...reportLines,
-      '╰━━━━━━━━━━━━━━',
-      '乂 HAXTANX-LOADER V1.2'
+      '',
+      '乂 *HAXTANX LOADER V1.2*'
     ].join('\\n');
 
     const imagePath = randomAsset(c);
