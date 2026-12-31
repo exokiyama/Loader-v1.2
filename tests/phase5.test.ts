@@ -120,6 +120,8 @@ test('Phase 5: Protected files and Phase 6 style reference remain intact', () =>
 
   const installedBaileys = JSON.parse(readText('node_modules/@whiskeysockets/baileys/package.json'));
   assert.equal(installedBaileys.version, '7.3.1', 'Resolved Baileys version must remain 7.3.1');
+  const baileysMessages = readText('node_modules/@whiskeysockets/baileys/lib/Utils/messages.js');
+  assert.match(baileysMessages, /prepareChatThemeMessage/, 'Installed Baileys build must include chat theme message support');
 
   const pnpmLockPath = path.join(ROOT, 'pnpm-lock.yaml');
   assert.ok(fs.existsSync(pnpmLockPath), 'pnpm-lock.yaml must exist');
