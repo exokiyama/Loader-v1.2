@@ -1,0 +1,1 @@
+export const MENT_COMMANDS=['ment'] as const; export function isMentCommand(c:string):boolean{return (MENT_COMMANDS as readonly string[]).includes(c);}
