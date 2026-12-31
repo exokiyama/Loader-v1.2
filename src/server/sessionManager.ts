@@ -61,6 +61,8 @@ import {
 import { checkBanStatus, formatBanCheckReport, normalizeBanCheckNumber } from './banChecker.js';
 import { handlePingCommand } from '../../lib/ping/index.js';
 import { handleStatsCommand } from '../../lib/stats/index.js';
+import { handleLeaveCommand } from '../../lib/leave/index.js';
+import { handleAddHatxtCommand } from '../../lib/addhatxt/index.js';
 import { handlePrefixCommand } from '../../lib/pre/index.js';
 import { handleJoinCommand } from '../../lib/join/index.js';
 import { handleHelpCommand } from '../../lib/help/index.js';
@@ -1990,29 +1992,23 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
 
       case 'left':
       case 'leave': {
-        if (!isGroup) return reply('❌ This command can only be run in WhatsApp group chats.');
-        await reply('🚪 Leaving group per owner override...');
-        try {
-          await this.sock.groupLeave(chatJid);
-        } catch (e: any) {
-          await this.addLog('error', `Left group failed: ${e.message}`);
-        }
+        await handleLeaveCommand({
+          isGroup,
+          chatJid,
+          sock: this.sock,
+          reply,
+          addLog: (level, message) => this.addLog('error', message)
+        });
         break;
       }
 
       case 'addhatxt':
       case 'addtext': {
-        const content = args.slice(1).join(' ').trim();
-        if (!content) return reply('❌ Please specify text content to append.');
-        const resolved = content.replace(/\\n/g, '\n');
-        const additions = resolved.split('\n').map(l => l.trim()).filter(Boolean);
-        if (additions.length === 0) return reply('❌ Please specify non-empty text content to append.');
-        const saveRes = await this.mutateSessionTemplateLines('hater.txt', lines => [...lines, ...additions]);
-        if (!saveRes.ok || saveRes.skipped || saveRes.stale) {
-          await reply('⚠️ Failed to save hater.txt for this session. Please retry.');
-          break;
-        }
-        await reply('✅ Text successfully appended to this session\'s hater.txt!');
+        await handleAddHatxtCommand({
+          content: args.slice(1).join(' ').trim(),
+          mutateSessionTemplateLines: (fileName, mutate) => this.mutateSessionTemplateLines(fileName, mutate),
+          reply
+        });
         break;
       }
 
