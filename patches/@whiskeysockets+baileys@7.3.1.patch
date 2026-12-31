@@ -8,7 +8,7 @@ diff --git a/lib/Defaults/index.js b/lib/Defaults/index.js
      'product-catalog-image': '/product/image',
      'md-app-state': '',
      'md-msg-hist': '/mms/md-app-state',
-@@ -398,7 +399,8 @@
+@@ -398,6 +398,7 @@
      gif: 'Video',
      image: 'Image',
      ppic: '',
