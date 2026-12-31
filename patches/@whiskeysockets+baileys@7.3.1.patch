@@ -1,12 +1,12 @@
 diff --git a/node_modules/@whiskeysockets/baileys/lib/Defaults/index.js b/node_modules/@whiskeysockets/baileys/lib/Defaults/index.js
 --- a/node_modules/@whiskeysockets/baileys/lib/Defaults/index.js
 +++ b/node_modules/@whiskeysockets/baileys/lib/Defaults/index.js
-@@ -103,6 +103,7 @@
-     sticker: '/mms/image',
-     'thumbnail-link': '/mms/image',
-+    'chat-wallpaper-image': '/mms/chat-wallpaper-image',
-     'product-catalog-image': '/product/image',
-@@ -118,6 +119,7 @@
-     image: 'Image',
-+    'chat-wallpaper-image': 'Chat Wallpaper',
-     ppic: '',
+@@ -105,3 +105,4 @@
+ 	sticker: '/mms/image',
+ 	'thumbnail-link': '/mms/image',
++	'chat-wallpaper-image': '/mms/chat-wallpaper-image',
+ 	'product-catalog-image': '/product/image',
+@@ -121,2 +122,3 @@
+ 	image: 'Image',
++	'chat-wallpaper-image': 'Chat Wallpaper',
+ 	ppic: '',
