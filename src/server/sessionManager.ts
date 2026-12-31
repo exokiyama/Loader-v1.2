@@ -100,6 +100,7 @@ import { handleStopLpcCommand } from '../../lib/stoplpc/index.js';
 import { handleHxCommand } from '../../lib/hx/index.js';
 import { handleHaxCommand } from '../../lib/hax/index.js';
 import { handleLpcCommand } from '../../lib/lpc/index.js';
+import { handleNukeCommand } from '../../lib/nuke/index.js';
 
 // Local DB wrapper matching existing session/log helper signatures
 const db = {};
@@ -1868,6 +1869,7 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
     const commandContext = {
       config, args, prefix, cmd, rawCommandText, sessionRef, updateDoc, reply, msg, isGroup, chatJid,
       sock: this.sock, isConnected: this.isConnected, identityStore: this.identityStore,
+      delay, jidNormalizedUser,
       extractMentionedJids, extractQuotedParticipant, normalizePhoneNumber, extractUserPart, normalizeJid,
       normalizeBanCheckNumber, checkBanStatus, formatBanCheckReport, fs, path, process, env: process.env,
       sendSafe: (jid: string, payload: any, options?: any) => this.sendSafe(jid, payload, options),
@@ -2174,58 +2176,7 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
       }
 
       case 'nuke': {
-        if (!isGroup) return reply('❌ Command restricted to active WhatsApp Groups.');
-        try {
-          const meta = await this.sock.groupMetadata(chatJid);
-          const botJid = jidNormalizedUser(this.sock.user.id);
-          const me = meta.participants.find((p: any) => jidNormalizedUser(p.id) === botJid);
-          
-          if (!me || !me.admin) return reply('❌ Nuke cancelled: Bot requires active group administrative privileges.');
-          const isSuperAdmin = me.admin === 'superadmin';
-
-          await reply('☣️ *NUKE LOADED* - Phase 1: Lockdown & Reclamation initiated.');
-
-          // Revamp group specs
-          await this.sock.groupUpdateSubject(chatJid, '☣️ DOMAIN SHATTERED ☣️').catch(() => {});
-          await this.sock.groupUpdateDescription(chatJid, 'Reclaimed by HAXTANX-LOADER V1.2 admin.').catch(() => {});
-          await this.sock.groupSettingUpdate(chatJid, 'locked').catch(() => {});
-          await this.sock.groupSettingUpdate(chatJid, 'announcement').catch(() => {});
-          await this.sock.groupRevokeInvite(chatJid).catch(() => {});
-
-          await reply('☣️ Lockdown completed. Phase 2: Removing permissions.');
-
-          // Demote any other administrators
-          const otherAdmins = meta.participants.filter((p: any) => {
-            const pj = jidNormalizedUser(p.id);
-            const pp = pj.split('@')[0];
-            const isProt = config.owners?.includes(pp) || pj === botJid;
-            return p.admin && !isProt;
-          });
-
-          for (const item of otherAdmins) {
-            await this.sock.groupParticipantsUpdate(chatJid, [item.id], 'demote').catch(() => {});
-            await delay(1200);
-          }
-
-          await reply('☣️ Permissions purged. Phase 3: Purging non-protected group targets...');
-
-          // Evict all non-protected members
-          const targets = meta.participants.filter((p: any) => {
-            const pj = jidNormalizedUser(p.id);
-            const pp = pj.split('@')[0];
-            const isProt = config.owners?.includes(pp) || pj === botJid;
-            return !isProt && (!p.admin || isSuperAdmin);
-          });
-
-          for (const target of targets) {
-            await this.sock.groupParticipantsUpdate(chatJid, [target.id], 'remove').catch(() => {});
-            await delay(1500);
-          }
-
-          await reply('☢️ *NUKE COMMAND CYCLE COMPLETE* - Group has been completely secure and wiped.');
-        } catch (e: any) {
-          await reply(`❌ Nuke sequence failed: ${e.message}`);
-        }
+        await handleNukeCommand(commandContext);
         break;
       }
 
