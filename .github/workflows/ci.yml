@@ -43,13 +43,13 @@ jobs:
           fi
 
       - name: Verify dependency manifests were not modified
-        run: git diff --exit-code -- package.json pnpm-lock.yaml
+        run: git diff --exit-code -- package.json bun.lock
 
       - name: Phase regression tests
-        run: pnpm exec tsx --test tests/phase2.test.ts tests/phase4.test.ts tests/phase4d.test.ts tests/phase5.test.ts tests/phase6_10.test.ts tests/phase7Retention.test.ts tests/banChecker.test.ts
+        run: bunx tsx --test tests/phase2.test.ts tests/phase4.test.ts tests/phase4d.test.ts tests/phase5.test.ts tests/phase6_10.test.ts tests/phase7Retention.test.ts tests/banChecker.test.ts
 
       - name: TypeScript check
-        run: pnpm run lint
+        run: bun run lint
 
       - name: Production build
-        run: pnpm run build
+        run: bun run build
