@@ -45,7 +45,6 @@ export async function handleHxCommand(c: any): Promise<boolean> {
   }
   const runId = started.runId;
   let sentCount = 0;
-  const maxSends = 5;
   const delaySec = Math.min(3600, Math.max(2, Number(c.config.delays?.hx) || 30));
   const isCurrent = () => c.isHxRunCurrent(c.chatJid, runId);
   const sendNext = async (): Promise<void> => {
@@ -62,10 +61,10 @@ export async function handleHxCommand(c: any): Promise<boolean> {
       return;
     }
     if (!isCurrent()) return;
-    if (sentCount >= maxSends) { c.stopHxLoop(); return; }
+    // Keep sending until %hx stop or the session is disconnected.
     c.scheduleHxNext(() => { void sendNext(); }, delaySec * 1000);
   };
-  await c.reply(`🚀 HX started: maximum 5 sends, ${delaySec}s interval. Use ${c.prefix}hx stop to stop early.`);
+  await c.reply(`🚀 HX started: repeating every ${delaySec}s until ${c.prefix}hx stop.`);
   await sendNext();
   return true;
 }
