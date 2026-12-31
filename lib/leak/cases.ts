@@ -1,0 +1,1 @@
+export const LEAK_COMMANDS=['leak'] as const; export function isLeakCommand(c:string):boolean{return (LEAK_COMMANDS as readonly string[]).includes(c);}
