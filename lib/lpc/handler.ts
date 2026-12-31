@@ -23,7 +23,7 @@ export async function handleLpcCommand(c: any): Promise<boolean> {
     const notes: string[] = [];
     if (result.skippedInvalid.length > 0) notes.push(`Invalid/unregistered: ${result.skippedInvalid.join(', ')}`);
     if (result.skippedUnverified.length > 0) notes.push(`Unverified (blocked): ${result.skippedUnverified.join(', ')}`);
-    const detail = notes.length > 0 ? `\\n${notes.join('\\n')}` : '';
+    const detail = notes.length > 0 ? `\n${notes.join('\n')}` : '';
     await c.reply(`❌ ${result.error || 'LPC mention was not sent.'}${detail}`);
     return true;
   }
@@ -31,6 +31,6 @@ export async function handleLpcCommand(c: any): Promise<boolean> {
   if (result.skippedInvalid.length > 0) notes.push(`⚠️ Skipped invalid/unregistered target(s): ${result.skippedInvalid.join(', ')}`);
   if (result.skippedUnverified.length > 0) notes.push(`⚠️ Skipped unverified target(s): ${result.skippedUnverified.join(', ')}`);
   if (result.truncatedCount > 0) notes.push(`⚠️ Capped at ${c.maxLpcTargetsPerCall} targets (${result.truncatedCount} omitted).`);
-  if (notes.length > 0) await c.reply(notes.join('\\n'));
+  if (notes.length > 0) await c.reply(notes.join('\n'));
   return true;
 }
