@@ -1,6 +1,6 @@
-diff --git a/node_modules/@whiskeysockets/baileys/lib/Defaults/index.js b/node_modules/@whiskeysockets/baileys/lib/Defaults/index.js
---- a/node_modules/@whiskeysockets/baileys/lib/Defaults/index.js
-+++ b/node_modules/@whiskeysockets/baileys/lib/Defaults/index.js
+diff --git a/lib/Defaults/index.js b/lib/Defaults/index.js
+--- a/lib/Defaults/index.js
++++ b/lib/Defaults/index.js
 @@ -105,3 +105,4 @@
  	sticker: '/mms/image',
  	'thumbnail-link': '/mms/image',
