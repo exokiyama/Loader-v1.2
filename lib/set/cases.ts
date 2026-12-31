@@ -1,0 +1,1 @@
+export const SET_COMMANDS=['set'] as const; export function isSetCommand(c:string):boolean{return (SET_COMMANDS as readonly string[]).includes(c);}
