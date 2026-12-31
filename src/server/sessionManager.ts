@@ -59,6 +59,7 @@ import {
   formatUnknownCommandMessage
 } from './botFormatter.js';
 import { checkBanStatus, formatBanCheckReport, normalizeBanCheckNumber } from './banChecker.js';
+import { handlePingCommand } from '../../lib/ping/index.js';
 
 // Local DB wrapper matching existing session/log helper signatures
 const db = {};
@@ -1849,17 +1850,16 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
 
       case 'ping': {
         const latencyMs = Date.now() - cmdStartMs;
-        await replyWithBrandingImage(
-          formatPingCard({
-            isConnected: this.isConnected,
-            sessionName: config.name,
-            sessionId: this.sessionId,
-            latencyMs,
-            activeLoops: getActiveLoopCount(),
-            mode: config.botMode || 'all',
-            prefix: config.prefix || '%'
-          })
-        );
+        await handlePingCommand({
+          isConnected: this.isConnected,
+          sessionName: config.name,
+          sessionId: this.sessionId,
+          latencyMs,
+          activeLoops: getActiveLoopCount(),
+          mode: config.botMode || 'all',
+          prefix: config.prefix || '%',
+          replyWithBrandingImage
+        });
         break;
       }
 
