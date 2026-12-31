@@ -11,6 +11,9 @@
     "lint": "tsc --noEmit",
     "test:phase2": "tsx --test tests/phase2.test.ts"
   },
+  "patchedDependencies": {
+    "@whiskeysockets/baileys@7.3.1": "patches/@whiskeysockets+baileys@7.3.1.patch"
+  },
   "dependencies": {
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.1.14",
