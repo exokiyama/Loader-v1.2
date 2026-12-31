@@ -11,9 +11,9 @@ export async function handleHxCommand(c: any): Promise<boolean> {
 
   const alignedCommandText = String(c.rawCommandText || '').trimStart();
   let payload = alignedCommandText.slice(c.prefix.length + 2);
-  if (/^[ \\t\\r\\n]/.test(payload)) payload = payload.slice(1);
+  if (/^[ \t\r\n]/.test(payload)) payload = payload.slice(1);
   if (payload.trim().length === 0) {
-    await c.reply(`❌ Usage: ${c.prefix}hx <custom text>\\nStop with: ${c.prefix}hx stop\\nMaximum 5 sends; interval: ${c.prefix}set del hx <seconds>.`);
+    await c.reply(`❌ Usage: ${c.prefix}hx <custom text>\nStop with: ${c.prefix}hx stop\nMaximum 5 sends; interval: ${c.prefix}set del hx <seconds>.`);
     return true;
   }
   if (!c.isConnected || !c.sock) {
@@ -27,9 +27,9 @@ export async function handleHxCommand(c: any): Promise<boolean> {
   const sourceMentions: string[] = Array.isArray(contextInfo?.mentionedJid)
     ? contextInfo.mentionedJid.map((jid: unknown) => typeof jid === 'string' ? c.normalizeJid(jid) : null).filter((jid: string | null): jid is string => Boolean(jid))
     : [];
-  const mentionTokens = Array.from(payload.matchAll(/@(\\d{5,16})/g)).map(match => match[1]);
+  const mentionTokens = Array.from(payload.matchAll(/@(\d{5,16})/g)).map(match => match[1]);
   const mentions = sourceMentions.filter(jid => {
-    const digits = c.extractUserPart(jid).replace(/\\D/g, '');
+    const digits = c.extractUserPart(jid).replace(/\D/g, '');
     return mentionTokens.some((token: string) => digits === token || digits.endsWith(token) || token.endsWith(digits));
   });
   if (mentionTokens.length > 0 && mentions.length === 0) {
@@ -52,7 +52,7 @@ export async function handleHxCommand(c: any): Promise<boolean> {
     if (!isCurrent()) { if (c.isHxRunIdCurrent(runId)) c.stopHxLoop(); return; }
     try {
       sentCount++;
-      await c.sendSafe(c.chatJid, { text: `${payload}\\n\\n_乂 ❥ ${sentCount} 父 ✧_`, mentions: mentions.length ? mentions : undefined }, { quoted: c.msg });
+      await c.sendSafe(c.chatJid, { text: `${payload}\n\n_乂 ❥ ${sentCount} 父 ✧_`, mentions: mentions.length ? mentions : undefined }, { quoted: c.msg });
       if (!isCurrent()) return;
       await c.addLog('success', `[HX] Custom message sent (${sentCount}/${maxSends}).`);
     } catch (err: any) {
