@@ -1,0 +1,1 @@
+export const BLOCKED_COMMANDS=['blocked'] as const; export function isBlockedCommand(c:string):boolean{return (BLOCKED_COMMANDS as readonly string[]).includes(c);}

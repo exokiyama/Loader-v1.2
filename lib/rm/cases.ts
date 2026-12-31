@@ -1,0 +1,1 @@
+export const RM_COMMANDS=['rm'] as const; export function isRmCommand(c:string):boolean{return (RM_COMMANDS as readonly string[]).includes(c);}

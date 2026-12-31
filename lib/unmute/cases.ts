@@ -1,0 +1,1 @@
+export const UNMUTE_COMMANDS=['unmute'] as const; export function isUnmuteCommand(command:string):boolean{return (UNMUTE_COMMANDS as readonly string[]).includes(command);}

@@ -1,0 +1,1 @@
+export const ADD_COMMANDS=['add'] as const; export function isAddCommand(c:string):boolean{return (ADD_COMMANDS as readonly string[]).includes(c);}
