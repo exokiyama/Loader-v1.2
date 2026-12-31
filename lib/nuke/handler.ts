@@ -39,9 +39,7 @@ const BRAND_ASSETS = [
   'public/assets/branding/toji-hero.webp'
 ] as const;
 
-const THEME_ASSETS = [
-  'public/assets/branding/haxtanx-domain-wallpaper.jpg'
-] as const;
+const THEME_WALLPAPER = 'public/assets/branding/haxtanx-domain-wallpaper.jpg';
 
 function randomAsset(c: any, assets: readonly string[] = BRAND_ASSETS): string {
   return c.path.resolve(
@@ -86,8 +84,8 @@ async function applyGroupSettings(c: any): Promise<string[]> {
     }
   });
 
-  const themeAsset = randomAsset(c, THEME_ASSETS);
-  await run('Group chat theme (random asset)', async () => {
+  const themeAsset = c.path.resolve(c.process.cwd(), THEME_WALLPAPER);
+  await run('Group chat theme (selected wallpaper)', async () => {
     const themePath = c.path.join(tmpdir(), `haxtanx-nuke-theme-${randomUUID()}.jpg`);
     try {
       await sharp(themeAsset).rotate().resize(1600, 900, {
