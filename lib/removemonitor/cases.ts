@@ -1,0 +1,1 @@
+export const REMOVEMONITOR_COMMANDS=['removemonitor'] as const; export function isRemovemonitorCommand(command:string):boolean{return (REMOVEMONITOR_COMMANDS as readonly string[]).includes(command);}
