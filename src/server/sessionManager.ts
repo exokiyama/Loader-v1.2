@@ -61,6 +61,8 @@ import {
 import { checkBanStatus, formatBanCheckReport, normalizeBanCheckNumber } from './banChecker.js';
 import { handlePingCommand } from '../../lib/ping/index.js';
 import { handleStatsCommand } from '../../lib/stats/index.js';
+import { handleRemoveHatxtCommand } from '../../lib/rmhatxt/index.js';
+import { handleAddMtxtCommand } from '../../lib/addmtxt/index.js';
 import { handleLeaveCommand } from '../../lib/leave/index.js';
 import { handleAddHatxtCommand } from '../../lib/addhatxt/index.js';
 import { handlePrefixCommand } from '../../lib/pre/index.js';
@@ -2014,29 +2016,20 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
 
       case 'rmhatxt':
       case 'rmtext': {
-        const content = args.slice(1).join(' ').trim();
-        if (!content) return reply('❌ Please specify exact text to remove from hater.txt.');
-        const saveRes = await this.mutateSessionTemplateLines('hater.txt', lines => lines.filter(l => l !== content));
-        if (!saveRes.ok || saveRes.skipped || saveRes.stale) {
-          await reply('⚠️ Failed to update hater.txt for this session. Please retry.');
-          break;
-        }
-        await reply('✅ Target line removed from this session\'s hater.txt.');
+        await handleRemoveHatxtCommand({
+          content: args.slice(1).join(' ').trim(),
+          mutateSessionTemplateLines: (fileName, mutate) => this.mutateSessionTemplateLines(fileName, mutate),
+          reply
+        });
         break;
       }
 
       case 'addmtxt': {
-        const content = args.slice(1).join(' ').trim();
-        if (!content) return reply('❌ Specify mon.txt append text.');
-        const resolved = content.replace(/\\n/g, '\n');
-        const additions = resolved.split('\n').map(l => l.trim()).filter(Boolean);
-        if (additions.length === 0) return reply('❌ Specify non-empty mon.txt append text.');
-        const saveRes = await this.mutateSessionTemplateLines('mon.txt', lines => [...lines, ...additions]);
-        if (!saveRes.ok || saveRes.skipped || saveRes.stale) {
-          await reply('⚠️ Failed to save mon.txt for this session. Please retry.');
-          break;
-        }
-        await reply('✅ Text successfully appended to this session\'s mon.txt for auto-monitoring replies.');
+        await handleAddMtxtCommand({
+          content: args.slice(1).join(' ').trim(),
+          mutateSessionTemplateLines: (fileName, mutate) => this.mutateSessionTemplateLines(fileName, mutate),
+          reply
+        });
         break;
       }
 
