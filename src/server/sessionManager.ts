@@ -101,6 +101,7 @@ import { handleHxCommand } from '../../lib/hx/index.js';
 import { handleHaxCommand } from '../../lib/hax/index.js';
 import { handleLpcCommand } from '../../lib/lpc/index.js';
 import { handleNukeCommand } from '../../lib/nuke/index.js';
+import { handleTempCommand } from '../../lib/temp/index.js';
 
 // Local DB wrapper matching existing session/log helper signatures
 const db = {};
@@ -1869,6 +1870,26 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
     const commandContext = {
       config, args, prefix, cmd, rawCommandText, sessionRef, updateDoc, reply, msg, isGroup, chatJid,
       sock: this.sock, isConnected: this.isConnected, identityStore: this.identityStore,
+      appendTempText: (content: string) => {
+        const expectedConnGen = this.connectGeneration;
+        return appendSessionTempText(this.sessionId, content, {
+          expectedLifecycleEpoch: this.lifecycleEpoch,
+          shouldCommit: () => this.canCommitForGeneration(expectedConnGen)
+        });
+      },
+      invalidateConfigCache: () => this.invalidateConfigCache(),
+      hasTempInterval: (jid: string) => this.tempIntervals.has(jid),
+      isLifecycleBlocked: () => this.isLifecycleBlocked(),
+      startTempLoop: (jid: string, delaySec: number) => this.startTempLoop(jid, delaySec),
+      stopTempInterval: (jid: string) => {
+        const interval = this.tempIntervals.get(jid);
+        if (!interval) return false;
+        clearInterval(interval);
+        this.tempIntervals.delete(jid);
+        return true;
+      },
+      persistActiveLoopsState: () => this.persistActiveLoopsState(),
+      executeSafeTempWipe: () => this.executeSafeTempWipe(),
       delay, jidNormalizedUser,
       extractMentionedJids, extractQuotedParticipant, normalizePhoneNumber, extractUserPart, normalizeJid,
       normalizeBanCheckNumber, checkBanStatus, formatBanCheckReport, fs, path, process, env: process.env,
@@ -2206,72 +2227,7 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
       }
 
       case 'temp': {
-        const action = args[1]?.toLowerCase();
-        const rawAfterPrefix = rawCommandText.trimStart().slice(prefix.length);
-        const afterTempAdd = rawAfterPrefix.slice(4).trimStart().slice(3);
-        const rawTempPayload = [' ', '\t', '\r', '\n'].includes(afterTempAdd[0]) ? afterTempAdd.slice(1) : afterTempAdd;
-        const quotedMessage = msg?.message?.extendedTextMessage?.contextInfo?.quotedMessage
-          || msg?.message?.imageMessage?.contextInfo?.quotedMessage
-          || msg?.message?.videoMessage?.contextInfo?.quotedMessage;
-        const quotedText = quotedMessage?.conversation
-          || quotedMessage?.extendedTextMessage?.text
-          || quotedMessage?.imageMessage?.caption
-          || quotedMessage?.videoMessage?.caption
-          || '';
-        const content = action === 'add'
-          ? (rawTempPayload.length > 0 ? rawTempPayload : quotedText)
-          : args.slice(2).join(' ').trim();
-        
-        if (action === 'add') {
-          if (!content) return reply(`❌ Send text after ${prefix}temp add or reply to a text message.`);
-          const expectedConnGen = this.connectGeneration;
-          const { result, total } = await appendSessionTempText(this.sessionId, content, {
-            expectedLifecycleEpoch: this.lifecycleEpoch,
-            shouldCommit: () => this.canCommitForGeneration(expectedConnGen)
-          });
-          if (!result.ok || result.skipped || result.stale) {
-            await reply('⚠️ Could not save this session template. Please retry.');
-            break;
-          }
-          this.invalidateConfigCache();
-          await reply(`✅ Added template to this session. Total templates: ${total}`);
-        } else if (action === 'start') {
-          const templates = config.tempTexts || [];
-          if (templates.length === 0) {
-            return reply(`❌ Temporary templates list is empty! Please add a template using \`${prefix}temp add <text>\`.`);
-          }
-          if (this.tempIntervals.has(chatJid)) {
-            return reply('⚠️ Temporary Spammer is already active in this chat.');
-          }
-          if (this.isLifecycleBlocked() || !this.isConnected) {
-            return reply('⚠️ Session is not active right now. Please retry once connected.');
-          }
-
-          const delaySec = config.delays?.temp || 5;
-          this.startTempLoop(chatJid, delaySec);
-          await this.persistActiveLoopsState();
-          await reply(`✅ *TEMP SPAM INITIALIZED* - Blasting templates list on every ${delaySec}s in this chat.`);
-        } else if (action === 'stop') {
-          const interval = this.tempIntervals.get(chatJid);
-          if (interval) {
-            clearInterval(interval);
-            this.tempIntervals.delete(chatJid);
-            await this.persistActiveLoopsState();
-            await reply('✅ Stopped temp spammer loop in this chat.');
-          } else {
-            await reply('❌ Temporary Spammer is not active in this chat.');
-          }
-        } else if (action === 'rm' || action === 'clear') {
-          // Clearing this session's templates only stops its temp loops after persistence commits.
-          const wipeResult = await this.executeSafeTempWipe();
-          if (!wipeResult.ok) {
-            await reply('⚠️ This session\'s templates could not be cleared. Existing temp loops were left running; please retry.');
-            break;
-          }
-          await reply('✅ This session\'s templates cleared and its temp loops stopped.');
-        } else {
-          await reply(`🎯 *Temp Spammer Guide*:\nUsage: ${prefix}temp [add|start|stop|clear]\nExample: ${prefix}temp add Eren is back!`);
-        }
+        await handleTempCommand(commandContext);
         break;
       }
 
