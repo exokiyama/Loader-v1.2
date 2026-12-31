@@ -97,6 +97,9 @@ import { handleAddBotCommand } from '../../lib/addbot/index.js';
 import { handleStopCommand } from '../../lib/stop/index.js';
 import { handleStopAllCommand } from '../../lib/stopall/index.js';
 import { handleStopLpcCommand } from '../../lib/stoplpc/index.js';
+import { handleHxCommand } from '../../lib/hx/index.js';
+import { handleHaxCommand } from '../../lib/hax/index.js';
+import { handleLpcCommand } from '../../lib/lpc/index.js';
 
 // Local DB wrapper matching existing session/log helper signatures
 const db = {};
@@ -1686,7 +1689,18 @@ export class WhatsAppBotInstance {
       const mentionsStr = mentionJids.map(j => `@${extractUserPart(j)}`).join(' ');
       const sessionConfig = await this.getSessionConfig();
       const lpcTexts = readSessionTemplateLines(sessionConfig, 'lpc.txt');
-      
+      if (lpcTexts.length === 0) {
+        return {
+          sent: false,
+          mentionedJids: [],
+          skippedInvalid: invalidTokens,
+          skippedUnverified,
+          truncatedCount,
+          error: 'lpc.txt is empty.'
+        };
+      }
+      const selectedText = lpcTexts[Math.floor(Math.random() * lpcTexts.length)];
+
       if (controller.signal.aborted || this.connectGeneration !== generation || this.sock !== socket || !this.isConnected) {
         return { sent: false, mentionedJids: [], skippedInvalid: invalidTokens, skippedUnverified, truncatedCount, cancelled: true };
       }
@@ -1859,6 +1873,26 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
       sendSafe: (jid: string, payload: any, options?: any) => this.sendSafe(jid, payload, options),
       sessionManager: this, senderJid, senderPhone, mainOwnerLids,
       stopHaxCommandState: () => { this.isHaxRunning = false; this.haxChatJid = null; if (this.haxTimer) { clearTimeout(this.haxTimer); this.haxTimer = null; } },
+      isHaxRunning: () => this.isHaxRunning,
+      startHaxCommand: (jid: string) => { this.isHaxRunning = true; this.haxChatJid = jid; },
+      runHaxSpam: (jid: string, cfg: BotSession) => this.runHaxSpam(jid, cfg),
+      beginHxRun: (jid: string) => {
+        if (this.hxActive) return { ok: false, reason: 'active' };
+        const until = this.hxCooldownUntil.get(jid) || 0;
+        if (Date.now() < until) return { ok: false, reason: 'cooldown', waitSeconds: Math.ceil((until - Date.now()) / 1000) };
+        this.hxActive = true;
+        this.hxChatJid = jid;
+        return { ok: true, runId: ++this.hxGeneration };
+      },
+      isHxRunCurrent: (jid: string, runId: number) => this.hxActive && this.hxGeneration === runId && this.hxChatJid === jid && this.isConnected && !this.isLifecycleBlocked(),
+      isHxRunIdCurrent: (runId: number) => this.hxGeneration === runId,
+      stopHxLoop: (jid?: string) => this.stopHxLoop(jid),
+      scheduleHxNext: (callback: () => void, delayMs: number) => {
+        this.hxTimer = setTimeout(() => { this.hxTimer = null; callback(); }, delayMs);
+        this.hxTimer.unref?.();
+      },
+      sendLpcMentionOnce: (jid: string, message: any, targets: string[], group: boolean) => this.sendLpcMentionOnce(jid, message, targets, group),
+      maxLpcTargetsPerCall: MAX_LPC_TARGETS_PER_CALL,
       persistActiveLoopsStateForCommand: () => this.persistActiveLoopsState(),
       cancelActiveLpc: () => this.cancelActiveLpc(),
       isOwnerIdentity, saveSession, getActiveSessionIds: () => SessionManager.getActiveSessionIds(),
@@ -2018,144 +2052,15 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
       }
 
       case 'hx': {
-        const action = args[1]?.toLowerCase();
-        if (action === 'stop') {
-          const stopped = this.stopHxLoop(chatJid);
-          await reply(stopped ? '✅ HX loop stopped.' : 'ℹ️ No active HX loop in this chat.');
-          break;
-        }
-        // Remove only the command token and exactly one separator character.
-        const alignedCommandText = rawCommandText.trimStart();
-        let payload = alignedCommandText.slice(prefix.length + 2);
-        if (/^[ \t\r\n]/.test(payload)) payload = payload.slice(1);
-        if (payload.trim().length === 0) {
-          await reply(`❌ Usage: ${prefix}hx <custom text>\nStop with: ${prefix}hx stop\nMaximum 5 sends; interval: ${prefix}set del hx <seconds>.`);
-          break;
-        }
-        if (!this.isConnected || !this.sock) {
-          await reply('❌ HX requires an active WhatsApp connection.');
-          break;
-        }
-        if (this.hxActive) {
-          await reply(`⚠️ An HX loop is already active. Use ${prefix}hx stop first.`);
-          break;
-        }
-        const cooldownUntil = this.hxCooldownUntil.get(chatJid) || 0;
-        if (Date.now() < cooldownUntil) {
-          const waitSeconds = Math.ceil((cooldownUntil - Date.now()) / 1000);
-          await reply(`⏳ HX cooldown active. Try again in ${waitSeconds}s.`);
-          break;
-        }
-        const contextInfo = msg?.message?.extendedTextMessage?.contextInfo
-          || msg?.message?.imageMessage?.contextInfo
-          || msg?.message?.videoMessage?.contextInfo
-          || msg?.message?.documentMessage?.contextInfo;
-        const sourceMentions: string[] = Array.isArray(contextInfo?.mentionedJid)
-          ? contextInfo.mentionedJid.map((jid: unknown) => typeof jid === 'string' ? normalizeJid(jid) : null).filter((jid: string | null): jid is string => Boolean(jid))
-          : [];
-        const mentionTokens = Array.from(payload.matchAll(/@(\d{5,16})/g)).map(match => match[1]);
-        const mentions = sourceMentions.filter(jid => {
-          const digits = extractUserPart(jid).replace(/\D/g, '');
-          return mentionTokens.some(token => digits === token || digits.endsWith(token) || token.endsWith(digits));
-        });
-        if (mentionTokens.length > 0 && mentions.length === 0) {
-          await reply('❌ Could not verify the @mention(s). Select users with WhatsApp mention autocomplete and retry.');
-          break;
-        }
-        this.hxActive = true;
-        this.hxChatJid = chatJid;
-        const runId = ++this.hxGeneration;
-        let sentCount = 0;
-        const maxSends = 5;
-        const delaySec = Math.min(3600, Math.max(2, Number(config.delays?.hx) || 30));
-        const isCurrentHxRun = () =>
-          this.hxActive
-          && this.hxGeneration === runId
-          && this.hxChatJid === chatJid
-          && this.isConnected
-          && !this.isLifecycleBlocked();
-
-        const sendNext = async (): Promise<void> => {
-          if (!isCurrentHxRun()) {
-            if (this.hxGeneration === runId) {
-              this.stopHxLoop();
-            }
-            return;
-          }
-          try {
-            sentCount++;
-            await this.sendSafe(chatJid, { text: `${payload}\n\n_乂 ❥ ${sentCount} 父 ✧_`, mentions: mentions.length ? mentions : undefined }, { quoted: msg });
-            if (!isCurrentHxRun()) {
-              return;
-            }
-            await this.addLog('success', `[HX] Custom message sent (${sentCount}/${maxSends}).`);
-          } catch (err: any) {
-            if (this.hxGeneration !== runId) {
-              return;
-            }
-            await this.addLog('error', `[HX] Send failed: ${err?.message || 'unknown error'}`);
-            if (this.hxGeneration === runId) {
-              this.stopHxLoop();
-            }
-            return;
-          }
-          if (!isCurrentHxRun()) {
-            return;
-          }
-          if (sentCount >= maxSends) {
-            this.stopHxLoop();
-            return;
-          }
-          this.hxTimer = setTimeout(() => {
-            this.hxTimer = null;
-            void sendNext();
-          }, delaySec * 1000);
-          this.hxTimer.unref?.();
-        };
-        await reply(`🚀 HX started: maximum 5 sends, ${delaySec}s interval. Use ${prefix}hx stop to stop early.`);
-        await sendNext();
+        await handleHxCommand(commandContext);
         break;
       }
 
       case 'hax': {
-  const action = args[1]?.toLowerCase();
+        await handleHaxCommand(commandContext);
+        break;
+      }
 
-  if (action === 'start') {
-    if (this.isHaxRunning) {
-      return reply('⚠️ [Hax Alert] Spammer loop already booted and running!');
-    }
-
-    this.isHaxRunning = true;
-    this.haxChatJid = chatJid;
-
-    await this.persistActiveLoopsState();
-
-    this.runHaxSpam(chatJid, config);
-
-    await reply(
-      ' *HAX ATTACK BOOTED* - Running hater spam sequences targeting haters list (9s/12s/15s delay).'
-    );
-
-  } else if (action === 'stop') {
-    this.isHaxRunning = false;
-    this.haxChatJid = null;
-
-    if (this.haxTimer) {
-      clearTimeout(this.haxTimer);
-      this.haxTimer = null;
-    }
-
-    await this.persistActiveLoopsState();
-    await reply('✅ Hax haters work has been terminated.');
-
-  } else {
-    await reply(
-      ` *Haxtanx Guide*:\nUsage: \`hax start\` or \`hax stop\`\nManage targets with %addhater <name> and %haters commands.`
-    );
-  }
-
-  break;
-}
       case 'stop': {
         await handleStopCommand(commandContext);
         break;
@@ -2172,48 +2077,7 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
       }
 
       case 'lpc': {
-        const action = args[1]?.toLowerCase();
-        if (action === 'stop') {
-          const cancelled = this.cancelActiveLpc();
-          await this.persistActiveLoopsState();
-          await reply(cancelled ? '✅ Pending LPC mention cancelled.' : 'ℹ️ No repeating LPC loop is active (LPC is one-time only).');
-          break;
-        }
-
-        const rawTargetArgs = args.slice(1);
-        if (rawTargetArgs.length === 0 && !msg?.message?.extendedTextMessage?.contextInfo?.mentionedJid?.length) {
-          return reply('❌ Mention one or more WhatsApp users to send the configured LPC text.');
-        }
-
-        const result = await this.sendLpcMentionOnce(chatJid, msg, rawTargetArgs, isGroup);
-        if (result.cancelled) {
-          return reply('✅ LPC mention request cancelled.');
-        }
-        if (!result.sent) {
-          const notes: string[] = [];
-          if (result.skippedInvalid.length > 0) {
-            notes.push(`Invalid/unregistered: ${result.skippedInvalid.join(', ')}`);
-          }
-          if (result.skippedUnverified.length > 0) {
-            notes.push(`Unverified (blocked): ${result.skippedUnverified.join(', ')}`);
-          }
-          const detail = notes.length > 0 ? `\n${notes.join('\n')}` : '';
-          return reply(`❌ ${result.error || 'LPC mention was not sent.'}${detail}`);
-        }
-
-        const notes: string[] = [];
-        if (result.skippedInvalid.length > 0) {
-          notes.push(`⚠️ Skipped invalid/unregistered target(s): ${result.skippedInvalid.join(', ')}`);
-        }
-        if (result.skippedUnverified.length > 0) {
-          notes.push(`⚠️ Skipped unverified target(s): ${result.skippedUnverified.join(', ')}`);
-        }
-        if (result.truncatedCount > 0) {
-          notes.push(`⚠️ Capped at ${MAX_LPC_TARGETS_PER_CALL} targets (${result.truncatedCount} omitted).`);
-        }
-        if (notes.length > 0) {
-          await reply(notes.join('\n'));
-        }
+        await handleLpcCommand(commandContext);
         break;
       }
 
