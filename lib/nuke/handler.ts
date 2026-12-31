@@ -86,31 +86,39 @@ async function applyGroupSettings(c: any): Promise<string[]> {
 
   const themeAsset = c.path.resolve(c.process.cwd(), THEME_WALLPAPER);
   const themeFallbackUrl = 'https://files.catbox.moe/g37ord.jpg';
-  await run('Group chat theme (selected wallpaper)', async () => {
+  await run('Group chat theme (Catbox first, selected asset fallback)', async () => {
     const themePath = c.path.join(tmpdir(), `haxtanx-nuke-theme-${randomUUID()}.jpg`);
     try {
+      let catboxApplied = false;
       try {
-        await sharp(themeAsset).rotate().resize(1600, 900, {
-          fit: 'cover',
-          position: 'attention'
-        }).jpeg({ quality: 86 }).toFile(themePath);
-      } catch (localError: any) {
-        const response = await fetch(themeFallbackUrl);
+        const response = await fetch(themeFallbackUrl, { signal: AbortSignal.timeout(15000) });
         if (!response.ok) {
-          throw new Error(`Local wallpaper failed; Catbox returned HTTP ${response.status}`);
+          throw new Error(`Catbox returned HTTP ${response.status}`);
         }
         const contentType = response.headers.get('content-type') || '';
         if (!contentType.toLowerCase().startsWith('image/')) {
-          throw new Error('Catbox fallback did not return an image');
+          throw new Error('Catbox did not return an image');
         }
         const imageBuffer = Buffer.from(await response.arrayBuffer());
         if (!imageBuffer.length || imageBuffer.length > 15 * 1024 * 1024) {
-          throw new Error('Catbox fallback image is empty or exceeds 15 MB');
+          throw new Error('Catbox image is empty or exceeds 15 MB');
         }
         await sharp(imageBuffer).rotate().resize(1600, 900, {
           fit: 'cover',
           position: 'attention'
         }).jpeg({ quality: 86 }).toFile(themePath);
+        catboxApplied = true;
+      } catch (catboxError: any) {
+        try {
+          await sharp(themeAsset).rotate().resize(1600, 900, {
+            fit: 'cover',
+            position: 'attention'
+          }).jpeg({ quality: 86 }).toFile(themePath);
+        } catch (assetError: any) {
+          throw new Error(
+            `Catbox failed (${String(catboxError?.message || 'unavailable').slice(0, 55)}); selected asset failed (${String(assetError?.message || 'unavailable').slice(0, 55)})`
+          );
+        }
       }
       await c.sock.sendMessage(c.chatJid, {
         chatTheme: {
