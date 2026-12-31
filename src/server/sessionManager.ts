@@ -90,6 +90,9 @@ import { handleMentCommand } from '../../lib/ment/index.js';
 import { handleSetCommand } from '../../lib/set/index.js';
 import { handleAddCommand } from '../../lib/add/index.js';
 import { handleRmCommand } from '../../lib/rm/index.js';
+import { handleWipeCommand } from '../../lib/wipe/index.js';
+import { handleRmHaterCommand } from '../../lib/rmhater/index.js';
+import { handleHatersCommand } from '../../lib/haters/index.js';
 
 // Local DB wrapper matching existing session/log helper signatures
 const db = {};
@@ -1875,15 +1878,7 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
 
     switch (cmd) {
       case 'wipe': {
-        // Wipe only this session's temporary templates and active temp loops.
-        // In-memory timers are only stopped after persistence commits successfully.
-        const wipeResult = await this.executeSafeTempWipe();
-        if (!wipeResult.ok) {
-          await reply('⚠️ Saved temporary data could not be cleared. Existing temp loops were left running; please retry %wipe.');
-          break;
-        }
-
-        await reply('✅ Session temporary data wiped. Active temp loops stopped. Credentials, logs, stats, and other sessions were left untouched.');
+        await handleWipeCommand(commandContext);
         break;
       }
 
@@ -2084,17 +2079,12 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
       }
 
       case 'rmhater': {
-        const name = args.slice(1).join(' ').trim();
-        if (!name) return reply('❌ Specify hater name.');
-        const updated = (config.haterNames || []).filter(h => h !== name);
-        await updateDoc(sessionRef, { haterNames: updated });
-        await reply(`✅ Removed *${name}* from blockers target.`);
+        await handleRmHaterCommand(commandContext);
         break;
       }
 
       case 'haters': {
-        const activePrefix = config.prefix || '%';
-        await reply(`👿 *REGISTERED TARGETED HATERS LIST*:\n\n` + (config.haterNames?.map((h, i) => `${i + 1}. *${h}*`).join('\n') || `No haters defined yet. Use ${activePrefix}addhater <name> to add!`));
+        await handleHatersCommand(commandContext);
         break;
       }
 
