@@ -93,6 +93,7 @@ import { handleRmCommand } from '../../lib/rm/index.js';
 import { handleWipeCommand } from '../../lib/wipe/index.js';
 import { handleRmHaterCommand } from '../../lib/rmhater/index.js';
 import { handleHatersCommand } from '../../lib/haters/index.js';
+import { handleAddBotCommand } from '../../lib/addbot/index.js';
 
 // Local DB wrapper matching existing session/log helper signatures
 const db = {};
@@ -1853,7 +1854,9 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
       extractMentionedJids, extractQuotedParticipant, normalizePhoneNumber, extractUserPart, normalizeJid,
       normalizeBanCheckNumber, checkBanStatus, formatBanCheckReport, fs, path, process, env: process.env,
       sendSafe: (jid: string, payload: any, options?: any) => this.sendSafe(jid, payload, options),
-      sessionManager: this
+      sessionManager: this, senderJid, senderPhone, mainOwnerLids,
+      isOwnerIdentity, saveSession, getActiveSessionIds: () => SessionManager.getActiveSessionIds(),
+      getOrCreateInstance: (id: string) => SessionManager.getOrCreateInstance(id), formatNodePairingCard
     };
 
     const replyWithBrandingImage = async (caption: string, bodyText?: string) => {
@@ -1898,87 +1901,7 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
       }
 
       case 'addbot': {
-        const botJid = normalizeJid(this.sock?.user?.id);
-        const botLid = normalizeJid(this.sock?.user?.lid);
-        const isMain = isOwnerIdentity(
-          config.owners,
-          config.phoneNumber,
-          botJid,
-          botLid,
-          senderJid,
-          this.identityStore,
-          mainOwnerLids
-        );
-        if (!isMain) {
-          return reply('❌ Unauthorized: Only a registered session owner can provision new WhatsApp bot nodes.');
-        }
-
-        const rawPhone = args[1]?.trim();
-        const phone = rawPhone?.replace(/\D/g, '');
-        if (!phone || phone.length < 10 || phone.length > 15) {
-          return reply(`❌ Usage: ${prefix}addbot 92XXXXXXXXXX (Include country code, no + or spaces)`);
-        }
-
-        const activeSessions = SessionManager.getActiveSessionIds();
-        const nextIndex = activeSessions.length + 1;
-        const newId = `Bot_${nextIndex}_${Math.random().toString(36).substring(2, 6)}`;
-
-        await reply(`⏳ [ Initializing ${newId.replace('_', ' ')}... ]`);
-
-        const newSessionPayload: BotSession = {
-          id: newId,
-          ownerId: config.ownerId || 'admin_root',
-          name: `WhatsApp Node ${nextIndex}`,
-          phoneNumber: phone,
-          status: 'Connecting',
-          botEnabled: true,
-          botMode: 'all',
-          processFromMe: true,
-          delays: {
-            ment: 10,
-            leak: 30,
-            hax: 12,
-            lpc: 10,
-            htr: 2,
-            temp: 5
-          },
-          stats: {
-            msgs: 0,
-            replies: 0,
-            cmds: 0,
-            start: Date.now()
-          },
-          allowedGroups: [],
-          responseTexts: [
-            "Hello! I'm currently busy — I'll reply soon.",
-            "Message received via Haxtanx-Loader V1.2."
-          ],
-          owners: config.owners || [senderPhone],
-          monitors: [],
-          blocked: [],
-          muted: [],
-          mentUsers: [],
-          leakImages: [],
-          prefix: '%',
-          haterNames: [],
-          hname: 'Eren',
-          hrtext: 'yooo bro',
-          htrEnabled: false,
-          htrTargets: [],
-          tempTexts: [],
-          createdAt: Date.now()
-        };
-
-        await saveSession(newSessionPayload);
-
-        // Spawn instance and request custom pairing code ONCE without overwriting WS callbacks
-        const newSession = SessionManager.getOrCreateInstance(newId);
-        newSession.oncePairing(async (pairingCode) => {
-          await reply(formatNodePairingCard(newId, phone, pairingCode));
-        });
-        newSession.connect(phone).catch(async (e: any) => {
-          await reply(`❌ Failure generating pairing: ${e.message}. Launch bot via panel.`);
-        });
+        await handleAddBotCommand(commandContext);
         break;
       }
 
