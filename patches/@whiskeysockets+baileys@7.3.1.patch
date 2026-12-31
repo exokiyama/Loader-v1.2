@@ -1,0 +1,18 @@
+diff --git a/lib/Defaults/index.js b/lib/Defaults/index.js
+--- a/lib/Defaults/index.js
++++ b/lib/Defaults/index.js
+@@ -384,5 +384,6 @@
+     sticker: '/mms/image',
+     'thumbnail-link': '/mms/image',
++    'chat-wallpaper-image': '/mms/chat-wallpaper-image',
+     'product-catalog-image': '/product/image',
+     'md-app-state': '',
+     'md-msg-hist': '/mms/md-app-state',
+@@ -398,6 +398,7 @@
+     gif: 'Video',
+     image: 'Image',
+     ppic: '',
++    'chat-wallpaper-image': 'Chat Wallpaper',
+     product: 'Image',
+     ptt: 'Audio',
+     sticker: 'Image',
