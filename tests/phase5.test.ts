@@ -65,65 +65,63 @@ test('Phase 5: Dashboard shell, session view, and auth enforce polish and resili
   const css = readText('src/index.css');
   const dialog = readText('src/components/ConfirmDialog.tsx');
 
-  // App shell: loading skeleton, stale-poll guard, search & status filter, referrerPolicy
-  assert.match(app, /isInitialLoading/, 'App must track initial loading state to avoid empty-state flash');
-  assert.match(app, /fetchSeqRef/, 'App must guard out-of-order session polls');
-  assert.match(app, /visibilitychange/, 'App must pause polling while tab is hidden');
-  assert.match(app, /statusFilter/, 'App must provide status filtering');
-  assert.match(app, /searchQuery/, 'App must provide profile search');
-  assert.match(app, /tabular-nums/, 'App must use tabular numerals for metrics');
-  assert.match(app, /referrerPolicy="no-referrer"/, 'App images must include referrerPolicy');
-  assert.doesNotMatch(app, /xs:inline-block/, 'Must not use undeclared Tailwind xs: breakpoint');
+  assert.match(app, /isInitialLoading/);
+  assert.match(app, /fetchSeqRef/);
+  assert.match(app, /visibilitychange/);
+  assert.match(app, /statusFilter/);
+  assert.match(app, /searchQuery/);
+  assert.match(app, /tabular-nums/);
+  assert.match(app, /referrerPolicy="no-referrer"/);
+  assert.doesNotMatch(app, /xs:inline-block/);
 
-  // AuthPanel: password toggle, validation, noValidate, referrerPolicy
-  assert.match(auth, /showPassword/, 'AuthPanel must include password visibility toggle');
-  assert.match(auth, /noValidate/, 'AuthPanel should use inline validation alert');
-  assert.match(auth, /referrerPolicy="no-referrer"/, 'AuthPanel image must include referrerPolicy');
+  assert.match(auth, /showPassword/);
+  assert.match(auth, /noValidate/);
+  assert.match(auth, /referrerPolicy="no-referrer"/);
 
-  // ActiveSessionView: Zoro artwork + transient reset on session switch + phone validation
-  assert.match(active, /zoro-accent\.webp/, 'ActiveSessionView must render Zoro artwork');
-  assert.match(active, /referrerPolicy="no-referrer"/, 'ActiveSessionView image must include referrerPolicy');
-  assert.match(active, /setWsQr\(null\)/, 'ActiveSessionView must clear stale QR on session switch');
-  assert.match(active, /ConfirmDialog/, 'ActiveSessionView must keep ConfirmDialog');
-  assert.match(active, /<TemplateFilesManager sessionId=\{session\.id\}/, 'TemplateFilesManager must stay session-scoped');
+  assert.match(active, /zoro-accent\.webp/);
+  assert.match(active, /referrerPolicy="no-referrer"/);
+  assert.match(active, /setWsQr\(null\)/);
+  assert.match(active, /ConfirmDialog/);
+  assert.match(active, /<TemplateFilesManager sessionId=\{session\.id\}/);
 
-  // BotConfigPanel: dirty state, URL scheme check, Enter-key support, referrerPolicy
-  assert.match(config, /delaysDirty/, 'BotConfigPanel must indicate unsaved delay edits');
-  assert.match(config, /htrDirty/, 'BotConfigPanel must indicate unsaved HTR edits');
-  assert.match(config, /parsed\.protocol !== 'http:'/, 'BotConfigPanel must validate image URL scheme');
-  assert.match(config, /referrerPolicy="no-referrer"/, 'LeakImageThumbnail must include referrerPolicy');
+  assert.match(config, /delaysDirty/);
+  assert.match(config, /htrDirty/);
+  assert.match(config, /parsed\.protocol !== 'http:'/);
+  assert.match(config, /referrerPolicy="no-referrer"/);
 
-  // Stats, Logs, CSS, ConfirmDialog
-  assert.match(stats, /tabular-nums/, 'BotStatsWidget must use tabular numerals');
-  assert.match(logs, /isLoadingLogs/, 'LogTerminal must handle initial loading state');
-  assert.match(logs, /stickToBottomRef/, 'LogTerminal must avoid hijacking scroll when reading history');
-  assert.match(logs, /Clear Filters/, 'LogTerminal must differentiate filtered-empty state');
-  assert.match(css, /prefers-reduced-motion/, 'Global CSS must respect prefers-reduced-motion');
-  assert.match(dialog, /cancelBtnRef/, 'ConfirmDialog must focus safe cancel button on open');
+  assert.match(stats, /tabular-nums/);
+  assert.match(logs, /isLoadingLogs/);
+  assert.match(logs, /stickToBottomRef/);
+  assert.match(logs, /Clear Filters/);
+  assert.match(css, /prefers-reduced-motion/);
+  assert.match(dialog, /cancelBtnRef/);
 });
 
 test('Phase 5: TemplateFilesManager remains strictly session-scoped with unsaved tracking', () => {
   const tmpl = readText('src/components/TemplateFilesManager.tsx');
 
-  assert.match(tmpl, /api\.templates\.listForSession/, 'Must fetch session-scoped templates');
-  assert.match(tmpl, /api\.templates\.uploadForSession/, 'Must save session-scoped templates');
-  assert.match(tmpl, /api\.templates\.removeForSession/, 'Must reset session-scoped templates');
-  assert.doesNotMatch(tmpl, /\/api\/templates\/upload/, 'Must not call global template upload endpoint');
-  assert.match(tmpl, /ConfirmDialog/, 'Must keep ConfirmDialog for Reset to Default');
-  assert.match(tmpl, /isDirty/, 'Must indicate unsaved editor changes');
-  assert.match(tmpl, /Discard Changes/, 'Must allow discarding unsaved template edits');
+  assert.match(tmpl, /api\.templates\.listForSession/);
+  assert.match(tmpl, /api\.templates\.uploadForSession/);
+  assert.match(tmpl, /api\.templates\.removeForSession/);
+  assert.doesNotMatch(tmpl, /\/api\/templates\/upload/);
+  assert.match(tmpl, /ConfirmDialog/);
+  assert.match(tmpl, /isDirty/);
+  assert.match(tmpl, /Discard Changes/);
 });
 
-test('Phase 5: Protected files and Phase 6 style reference remain intact', () => {
+test('Phase 5: Protected files and official Baileys shared chat themes remain intact', () => {
   const pkg = JSON.parse(readText('package.json'));
-  assert.equal(pkg.dependencies?.['@whiskeysockets/baileys'], '^7.0.0-rc13', 'Baileys package range must be preserved');
+  assert.equal(pkg.dependencies?.['@whiskeysockets/baileys'], '^7.3.1', 'Official Baileys chat theme API version must be preserved');
 
   const installedBaileys = JSON.parse(readText('node_modules/@whiskeysockets/baileys/package.json'));
   assert.equal(installedBaileys.version, '7.3.1', 'Resolved Baileys version must remain 7.3.1');
   const baileysMessages = readText('node_modules/@whiskeysockets/baileys/lib/Utils/messages.js');
-  assert.match(baileysMessages, /prepareChatThemeMessage/, 'Installed Baileys build must include chat theme compatibility patch');
+  assert.match(baileysMessages, /prepareChatThemeMessage/, 'Installed official Baileys build must include chat theme message preparation');
   const baileysDefaults = readText('node_modules/@whiskeysockets/baileys/lib/Defaults/index.js');
-  assert.match(baileysDefaults, /chat-wallpaper-image/, 'Installed Baileys build must register the chat wallpaper media type');
+  assert.match(baileysDefaults, /chat-wallpaper-image/, 'Installed official Baileys build must register the chat wallpaper media type');
+
+  const packageScripts = pkg.scripts || {};
+  assert.ok(!packageScripts.postinstall?.includes('patch-baileys-chat-theme'), 'Obsolete custom chat theme patch must not run');
 
   const bunLockPath = path.join(ROOT, 'bun.lock');
   assert.ok(fs.existsSync(bunLockPath), 'bun.lock must exist');
