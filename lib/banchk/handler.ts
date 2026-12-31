@@ -35,7 +35,7 @@ export async function handleBanCheckCommand(c: any): Promise<boolean> {
   } catch (error) {
     const errorMessage =
       error instanceof Error &&
-      /timed out|HTTP \\d{3}|invalid|contradictory|not configured/i.test(error.message)
+      /timed out|HTTP \d{3}|invalid|contradictory|not configured/i.test(error.message)
         ? error.message
         : 'The Ban Checker API is temporarily unavailable';
 
