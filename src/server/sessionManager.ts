@@ -1866,7 +1866,7 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
     };
 
     const commandContext = {
-      config, args, prefix, cmd, sessionRef, updateDoc, reply, msg, isGroup, chatJid,
+      config, args, prefix, cmd, rawCommandText, sessionRef, updateDoc, reply, msg, isGroup, chatJid,
       sock: this.sock, isConnected: this.isConnected, identityStore: this.identityStore,
       extractMentionedJids, extractQuotedParticipant, normalizePhoneNumber, extractUserPart, normalizeJid,
       normalizeBanCheckNumber, checkBanStatus, formatBanCheckReport, fs, path, process, env: process.env,
