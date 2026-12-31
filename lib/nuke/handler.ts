@@ -87,6 +87,7 @@ async function applyGroupSettings(c: any): Promise<string[]> {
   const themeFallbackUrl = 'https://files.catbox.moe/ovkar1.jpeg';
   await run('Group chat theme (Catbox first, selected asset fallback)', async () => {
     const themePath = c.path.join(tmpdir(), `haxtanx-nuke-theme-${randomUUID()}.jpg`);
+    let wallpaperSource = 'catbox';
     try {
       try {
         const response = await fetch(themeFallbackUrl, { signal: AbortSignal.timeout(15000) });
@@ -106,6 +107,7 @@ async function applyGroupSettings(c: any): Promise<string[]> {
           position: 'attention'
         }).jpeg({ quality: 86 }).toFile(themePath);
       } catch (catboxError: any) {
+        wallpaperSource = 'local';
         try {
           await sharp(themeAsset).rotate().resize(1080, 1920, {
             fit: 'cover',
@@ -117,7 +119,9 @@ async function applyGroupSettings(c: any): Promise<string[]> {
           );
         }
       }
-      await c.sock.sendMessage(c.chatJid, {
+      const hasOffsetPatch = typeof c.sock.getServerTimeOffsetMs === 'function';
+      const offsetMs = hasOffsetPatch ? c.sock.getServerTimeOffsetMs() : null;
+      const sent = await c.sock.sendMessage(c.chatJid, {
         chatTheme: {
           colorScheme: 'Royal-Blue',
           wallpaper: {
@@ -127,6 +131,19 @@ async function applyGroupSettings(c: any): Promise<string[]> {
           }
         }
       });
+      const setting = sent?.message?.protocolMessage?.chatThemeSetting;
+      const protocolType = sent?.message?.protocolMessage?.type;
+      await c.addLog?.(
+        'info',
+        `[chatTheme] acked id=${sent?.key?.id || 'n/a'} src=${wallpaperSource} patch=${hasOffsetPatch} offsetMs=${offsetMs ?? 'n/a'} ts=${setting?.settingTimestampMs ?? 'n/a'} type=${protocolType ?? 'n/a'} scheme=${setting?.colorSchemeId ?? 'n/a'} hasDirectPath=${Boolean(setting?.customImage?.directPath)}`
+      )?.catch?.(() => {});
+    } catch (error: any) {
+      const code = error?.output?.statusCode;
+      await c.addLog?.(
+        'error',
+        `[chatTheme] failed src=${wallpaperSource} code=${code ?? 'n/a'} msg=${String(error?.message || 'failed').slice(0, 120)}`
+      )?.catch?.(() => {});
+      throw error;
     } finally {
       if (c.fs.existsSync(themePath)) c.fs.unlinkSync(themePath);
     }
