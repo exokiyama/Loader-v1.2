@@ -2162,35 +2162,12 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
       }
 
       case 'stopall': {
-        const stopped = this.stopAllLoops();
-        const persisted = await this.persistActiveLoopsState();
-        const summaryParts: string[] = [];
-        if (stopped.hax) summaryParts.push('Hax');
-        if (stopped.lpc) summaryParts.push('LPC');
-        if (stopped.hx) summaryParts.push('HX');
-        if (stopped.leak > 0) summaryParts.push(`Leak (${stopped.leak})`);
-        if (stopped.ment > 0) summaryParts.push(`Ment (${stopped.ment})`);
-        if (stopped.temp > 0) summaryParts.push(`Temp (${stopped.temp})`);
-
-        if (summaryParts.length === 0) {
-          await reply(
-            persisted
-              ? 'ℹ️ No active loops were running in this session.'
-              : 'ℹ️ No active loops were running in this session, but saved loop state could not be updated.'
-          );
-          break;
-        }
-
-        const baseMessage = `🛡️ Stopped active loops for this session: ${summaryParts.join(', ')}.`;
-        await reply(
-          persisted
-            ? baseMessage
-            : `${baseMessage}\n⚠️ Saved loop state could not be persisted; please retry ${prefix}stopall.`
-        );
+        await handleStopAllCommand(commandContext);
         break;
       }
-      case 'stopall': {
-        await handleStopAllCommand(commandContext);
+
+      case 'stoplpc': {
+        await handleStopLpcCommand(commandContext);
         break;
       }
 
