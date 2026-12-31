@@ -1,2 +1,14 @@
 import { isOwnersCommand } from './cases.js';
-export async function handleOwnersCommand(c:any):Promise<boolean>{await c.reply(`👑 *OWNERS LIST*:\n\n`+(c.config.owners?.map((o:string,i:number)=>`${i+1}. +${o}`).join('\n')||'None'));return true;}
+
+export async function handleOwnersCommand(c: any): Promise<boolean> {
+  if (!isOwnersCommand(c.cmd)) {
+    return false;
+  }
+
+  const owners = c.config.owners
+    ?.map((owner: string, index: number) => `${index + 1}. +${owner}`)
+    .join('\\n');
+
+  await c.reply(`👑 *OWNERS LIST*:\\n\\n${owners || 'None'}`);
+  return true;
+}
