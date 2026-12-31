@@ -10,25 +10,22 @@ function getMode(args: string[]): NukeMode | null {
   return null;
 }
 
-function participantPhone(jid: string, normalize: (value: string) => string): string {
-  return normalize(jid).split('@')[0].split(':')[0].replace(/\D/g, '');
+function ownerIdentity(owner: unknown, normalize: (value: string) => string): string {
+  const value = String(owner ?? '').trim();
+  if (!value) return '';
+  if (value.includes('@')) return normalize(value);
+  const digits = value.replace(/\D/g, '');
+  return digits ? normalize(`${digits}@s.whatsapp.net`) : '';
 }
 
-function isConfiguredOwner(jid: string, owners: unknown, normalize: (value: string) => string): boolean {
-  const phone = participantPhone(jid, normalize);
-  if (!Array.isArray(owners)) return false;
-  return owners.some((owner) => {
-    const value = String(owner ?? '').trim();
-    if (!value) return false;
-    const ownerPhone = value.includes('@')
-      ? participantPhone(value, normalize)
-      : value.replace(/\D/g, '');
-    return ownerPhone.length > 0 && ownerPhone === phone;
-  });
-}
-
-function shortNumber(jid: string, normalize: (value: string) => string): string {
-  return `+${participantPhone(jid, normalize) || 'unknown'}`;
+function shortNumber(
+  jid: string,
+  resolvedPhone: string | null | undefined,
+  normalize: (value: string) => string,
+  extractUserPart: (value: string) => string
+): string {
+  const phone = resolvedPhone || extractUserPart(normalize(jid));
+  return `+${phone || 'unknown'}`;
 }
 
 export async function handleNukeCommand(c: any): Promise<boolean> {
@@ -58,31 +55,64 @@ export async function handleNukeCommand(c: any): Promise<boolean> {
 
   try {
     const meta = await c.sock.groupMetadata(c.chatJid);
+    const participants = Array.isArray(meta.participants) ? meta.participants : [];
+
+    // Group metadata mein milne wali PN/LID pairs existing session store mein record karo.
+    c.identityStore.recordFromGroupParticipants(participants, c.sock);
+
+    const botIdentity = await c.identityStore.resolveJid(botJid, c.sock, c.chatJid).catch(() => null);
     const creatorJid = meta.owner ? normalize(meta.owner) : '';
-    const bot = meta.participants.find((p: any) => normalize(p.id) === botJid);
+    const creatorIdentity = creatorJid
+      ? await c.identityStore.resolveJid(creatorJid, c.sock, c.chatJid).catch(() => null)
+      : null;
+
+    const resolvedParticipants = new Map<string, any>();
+    for (const participant of participants) {
+      const jid = normalize(participant.id);
+      const resolved = await c.identityStore.resolveJid(jid, c.sock, c.chatJid).catch(() => null);
+      resolvedParticipants.set(jid, resolved);
+    }
+
+    const sameIdentity = (first?: string | null, second?: string | null): boolean => {
+      if (!first || !second) return false;
+      return c.identityStore.areSameIdentity(first, second);
+    };
+
+    const bot = participants.find((participant: any) => {
+      const jid = normalize(participant.id);
+      const resolved = resolvedParticipants.get(jid);
+      return sameIdentity(jid, botJid)
+        || sameIdentity(resolved?.pnJid, botIdentity?.pnJid)
+        || sameIdentity(resolved?.lidJid, botIdentity?.lidJid);
+    });
 
     if (!bot?.admin) {
       await c.reply('❌ *NUKE ABORTED* — Bot ko group admin banana zaroori hai.');
       return true;
     }
 
-    const protectedJids = new Set<string>([botJid]);
-    for (const participant of meta.participants) {
-      const jid = normalize(participant.id);
-      if ((creatorJid && jid === creatorJid) || participant.admin === 'superadmin') {
-        protectedJids.add(jid);
-        continue;
-      }
+    const configuredOwners = ownerIds
+      .map((owner: unknown) => ownerIdentity(owner, normalize))
+      .filter(Boolean);
 
-      const resolved = await c.identityStore.resolveJid(jid, c.sock, c.chatJid).catch(() => null);
-      const resolvedPhone = resolved?.pn
-        || (resolved?.pnJid ? c.extractUserPart(resolved.pnJid) : '');
-      if (
-        isConfiguredOwner(jid, ownerIds, normalize)
-        || (resolvedPhone && ownerIds.some((owner: any) => String(owner).replace(/\D/g, '') === String(resolvedPhone).replace(/\D/g, '')))
-      ) {
-        protectedJids.add(jid);
-      }
+    const protectedJids = new Set<string>();
+    for (const participant of participants) {
+      const jid = normalize(participant.id);
+      const resolved = resolvedParticipants.get(jid);
+      const isCreator = participant.admin === 'superadmin'
+        || sameIdentity(jid, creatorJid)
+        || sameIdentity(resolved?.pnJid, creatorIdentity?.pnJid)
+        || sameIdentity(resolved?.lidJid, creatorIdentity?.lidJid);
+      const isBot = sameIdentity(jid, botJid)
+        || sameIdentity(resolved?.pnJid, botIdentity?.pnJid)
+        || sameIdentity(resolved?.lidJid, botIdentity?.lidJid);
+      const isOwner = configuredOwners.some((ownerJid: string) =>
+        sameIdentity(jid, ownerJid)
+        || sameIdentity(resolved?.pnJid, ownerJid)
+        || sameIdentity(resolved?.lidJid, ownerJid)
+      );
+
+      if (isCreator || isBot || isOwner) protectedJids.add(jid);
     }
 
     const modeLabel = mode === 'demote'
@@ -91,15 +121,18 @@ export async function handleNukeCommand(c: any): Promise<boolean> {
         ? 'MEMBER CLEAR'
         : 'ADMIN REMOVAL';
 
-    const targets = meta.participants.filter((participant: any) => {
+    const targets = participants.filter((participant: any) => {
       if (protectedJids.has(normalize(participant.id))) return false;
       if (mode === 'demote' || mode === 'kick-admins') return Boolean(participant.admin);
       return true;
     });
 
     for (const participant of targets) {
-      const number = shortNumber(participant.id, normalize);
+      const jid = normalize(participant.id);
+      const resolved = resolvedParticipants.get(jid);
+      const number = shortNumber(participant.id, resolved?.pn, normalize, c.extractUserPart);
       try {
+        // Group action ke liye metadata wali asli participant JID hi use karo.
         await c.sock.groupParticipantsUpdate(
           c.chatJid,
           [participant.id],
@@ -116,7 +149,7 @@ export async function handleNukeCommand(c: any): Promise<boolean> {
       `✦ Mode: ${modeLabel}`,
       `✓ Successful: ${succeeded.length}`,
       `✗ Failed: ${failed.length}`,
-      `♛ Protected: ${ownerIds.length} configured owner(s) + creator + bot`
+      `♛ Protected: ${configuredOwners.length} configured owner(s) + creator + bot`
     ];
     if (succeeded.length) {
       reportLines.push(mode === 'demote' ? '\n*Demoted admins:*' : '\n*Removed members:*');
