@@ -1,2 +1,48 @@
 import { isAddmonitorCommand } from './cases.js';
-export async function handleAddMonitorCommand(c:any):Promise<boolean>{const rawTarget=c.extractMentionedJids(c.msg)[0]||c.extractQuotedParticipant(c.msg);let phone=c.normalizePhoneNumber(c.args[1]||'');if(!phone&&rawTarget){const resolved=await c.identityStore.resolveJid(rawTarget,c.sock,c.isGroup?c.chatJid:null);phone=resolved?.pn||(resolved?.pnJid?c.extractUserPart(resolved.pnJid):null);}if(!phone&&c.args[1]){const resolved=await c.identityStore.resolvePhoneNumber(c.args[1],c.sock);phone=resolved?.pn||(resolved?.pnJid?c.extractUserPart(resolved.pnJid):null);}if(!phone){await c.reply('❌ Mention, reply to a user, or provide a valid WhatsApp number.');return true;}const updated=Array.from(new Set([...(c.config.monitors||[]),phone]));await c.updateDoc(c.sessionRef,{monitors:updated});await c.reply(`✅ Now monitoring +${phone}.`);return true;}
+
+export async function handleAddMonitorCommand(c: any): Promise<boolean> {
+  if (!isAddmonitorCommand(c.cmd)) {
+    return false;
+  }
+
+  const rawTarget =
+    c.extractMentionedJids(c.msg)[0] || c.extractQuotedParticipant(c.msg);
+
+  let phone = c.normalizePhoneNumber(c.args[1] || '');
+
+  if (!phone && rawTarget) {
+    const resolved = await c.identityStore.resolveJid(
+      rawTarget,
+      c.sock,
+      c.isGroup ? c.chatJid : null
+    );
+
+    phone =
+      resolved?.pn ||
+      (resolved?.pnJid ? c.extractUserPart(resolved.pnJid) : null);
+  }
+
+  if (!phone && c.args[1]) {
+    const resolved = await c.identityStore.resolvePhoneNumber(c.args[1], c.sock);
+
+    phone =
+      resolved?.pn ||
+      (resolved?.pnJid ? c.extractUserPart(resolved.pnJid) : null);
+  }
+
+  if (!phone) {
+    await c.reply(
+      '❌ Mention, reply to a user, or provide a valid WhatsApp number.'
+    );
+    return true;
+  }
+
+  const updatedMonitors = Array.from(
+    new Set([...(c.config.monitors || []), phone])
+  );
+
+  await c.updateDoc(c.sessionRef, { monitors: updatedMonitors });
+  await c.reply(`✅ Now monitoring +${phone}.`);
+
+  return true;
+}
