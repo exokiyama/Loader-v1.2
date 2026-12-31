@@ -1,0 +1,1 @@
+export const MUTE_COMMANDS=['mute'] as const; export function isMuteCommand(command:string):boolean{return (MUTE_COMMANDS as readonly string[]).includes(command);}
