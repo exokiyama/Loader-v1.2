@@ -85,13 +85,33 @@ async function applyGroupSettings(c: any): Promise<string[]> {
   });
 
   const themeAsset = c.path.resolve(c.process.cwd(), THEME_WALLPAPER);
+  const themeFallbackUrl = 'https://files.catbox.moe/g37ord.jpg';
   await run('Group chat theme (selected wallpaper)', async () => {
     const themePath = c.path.join(tmpdir(), `haxtanx-nuke-theme-${randomUUID()}.jpg`);
     try {
-      await sharp(themeAsset).rotate().resize(1600, 900, {
-        fit: 'cover',
-        position: 'attention'
-      }).jpeg({ quality: 86 }).toFile(themePath);
+      try {
+        await sharp(themeAsset).rotate().resize(1600, 900, {
+          fit: 'cover',
+          position: 'attention'
+        }).jpeg({ quality: 86 }).toFile(themePath);
+      } catch (localError: any) {
+        const response = await fetch(themeFallbackUrl);
+        if (!response.ok) {
+          throw new Error(`Local wallpaper failed; Catbox returned HTTP ${response.status}`);
+        }
+        const contentType = response.headers.get('content-type') || '';
+        if (!contentType.toLowerCase().startsWith('image/')) {
+          throw new Error('Catbox fallback did not return an image');
+        }
+        const imageBuffer = Buffer.from(await response.arrayBuffer());
+        if (!imageBuffer.length || imageBuffer.length > 15 * 1024 * 1024) {
+          throw new Error('Catbox fallback image is empty or exceeds 15 MB');
+        }
+        await sharp(imageBuffer).rotate().resize(1600, 900, {
+          fit: 'cover',
+          position: 'attention'
+        }).jpeg({ quality: 86 }).toFile(themePath);
+      }
       await c.sock.sendMessage(c.chatJid, {
         chatTheme: {
           colorScheme: 'Royal-Blue',
