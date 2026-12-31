@@ -71,6 +71,16 @@ import { handlePrefixCommand } from '../../lib/pre/index.js';
 import { handleJoinCommand } from '../../lib/join/index.js';
 import { handleHelpCommand } from '../../lib/help/index.js';
 import { handleMenuCommand } from '../../lib/menu/index.js';
+import { handleOnlineCommand } from '../../lib/online/index.js';
+import { handleReadCommand } from '../../lib/read/index.js';
+import { handleOwnersCommand } from '../../lib/owners/index.js';
+import { handleAddOwnerCommand } from '../../lib/addowner/index.js';
+import { handleRemoveOwnerCommand } from '../../lib/removeowner/index.js';
+import { handleMonitorsCommand } from '../../lib/monitors/index.js';
+import { handleAddMonitorCommand } from '../../lib/addmonitor/index.js';
+import { handleRemoveMonitorCommand } from '../../lib/removemonitor/index.js';
+import { handleMuteCommand } from '../../lib/mute/index.js';
+import { handleUnmuteCommand } from '../../lib/unmute/index.js';
 
 // Local DB wrapper matching existing session/log helper signatures
 const db = {};
@@ -2318,130 +2328,53 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
       }
 
       case 'online': {
-        const value = args[1]?.toLowerCase();
-        if (!['on', 'off'].includes(value || '')) return reply(`❌ Usage: ${prefix}online on|off`);
-        const enabled = value === 'on';
-        const saved = await updateDoc(sessionRef, { alwaysOnline: enabled });
-        if (saved?.ok === false) return reply('❌ Could not save the online setting. Please try again.');
-        if (this.sock && this.isConnected) {
-          try {
-            await this.sock.sendPresenceUpdate(enabled ? 'available' : 'unavailable');
-          } catch (error: any) {
-            await reply(`⚠️ Setting saved, but WhatsApp presence update failed: ${error?.message || 'connection error'}`);
-            break;
-          }
-        }
-        await reply(enabled ? '🟢 Always-online presence enabled.' : '⚫ Always-online presence disabled.');
+        await handleOnlineCommand(commandContext);
         break;
       }
 
       case 'read':
       case 'autoread': {
-        const value = args[1]?.toLowerCase();
-        if (!['on', 'off'].includes(value || '')) return reply(`❌ Usage: ${prefix}${cmd} on|off`);
-        const enabled = value === 'on';
-        const saved = await updateDoc(sessionRef, { autoRead: enabled });
-        if (saved?.ok === false) return reply('❌ Could not save the auto-read setting. Please try again.');
-        await reply(enabled ? '✅ Incoming messages will be marked as read automatically.' : '✅ Automatic message reading disabled.');
+        await handleReadCommand(commandContext, cmd);
         break;
       }
 
-      case 'owners':
-        await reply(`👑 *OWNERS LIST*:\n\n` + (config.owners?.map((o, i) => `${i + 1}. +${o}`).join('\n') || 'None'));
+      case 'owners': {
+        await handleOwnersCommand(commandContext);
         break;
+      }
 
       case 'addowner': {
-        const mentioned = extractMentionedJids(msg);
-        const quoted = extractQuotedParticipant(msg);
-        const rawTarget = mentioned[0] || quoted;
-        let phone = normalizePhoneNumber(args[1] || '');
-        if (!phone && rawTarget) {
-          const resolved = await this.identityStore.resolveJid(rawTarget, this.sock, isGroup ? chatJid : null);
-          phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
-        }
-        if (!phone) return reply(`❌ Mention a WhatsApp user, reply to their message, or provide an international number.`);
-        const currentOwners = Array.isArray(config.owners) ? config.owners : [];
-        const already = currentOwners.some(o => this.identityStore.areSameIdentity(o, phone!));
-        const updated = already ? currentOwners : [...currentOwners, phone];
-        await updateDoc(sessionRef, { owners: updated });
-        await reply(already ? `ℹ️ +${phone} is already registered as an owner.` : `✅ Added +${phone} to the bot owner registry.`);
+        await handleAddOwnerCommand(commandContext);
         break;
       }
 
       case 'removeowner': {
-        const phone = normalizePhoneNumber(args[1] || '');
-        if (!phone) return reply('❌ Please specify a valid phone number.');
-        const updated = (config.owners || []).filter(o => !this.identityStore.areSameIdentity(o, phone));
-        await updateDoc(sessionRef, { owners: updated });
-        await reply(`✅ Removed +${phone} from owner list.`);
+        await handleRemoveOwnerCommand(commandContext);
         break;
       }
 
-      case 'monitors':
-        await reply(`🎯 *MONITORS LIST*:\n\n` + (config.monitors?.map((o, i) => `${i + 1}. +${o}`).join('\n') || 'None'));
+      case 'monitors': {
+        await handleMonitorsCommand(commandContext);
         break;
+      }
 
       case 'addmonitor': {
-        const rawTarget = extractMentionedJids(msg)[0] || extractQuotedParticipant(msg);
-        let phone = normalizePhoneNumber(args[1] || '');
-        if (!phone && rawTarget) {
-          const resolved = await this.identityStore.resolveJid(rawTarget, this.sock, isGroup ? chatJid : null);
-          phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
-        }
-        if (!phone && args[1]) {
-          const resolved = await this.identityStore.resolvePhoneNumber(args[1], this.sock);
-          phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
-        }
-        if (!phone) return reply('❌ Mention, reply to a user, or provide a valid WhatsApp number.');
-        const updated = Array.from(new Set([...(config.monitors || []), phone]));
-        await updateDoc(sessionRef, { monitors: updated });
-        await reply(`✅ Now monitoring +${phone}.`);
+        await handleAddMonitorCommand(commandContext);
         break;
       }
 
       case 'removemonitor': {
-        const rawTarget = extractMentionedJids(msg)[0] || extractQuotedParticipant(msg);
-        let phone = normalizePhoneNumber(args[1] || '');
-        if (!phone && rawTarget) {
-          const resolved = await this.identityStore.resolveJid(rawTarget, this.sock, isGroup ? chatJid : null);
-          phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
-        }
-        if (!phone && args[1]) {
-          const resolved = await this.identityStore.resolvePhoneNumber(args[1], this.sock);
-          phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
-        }
-        if (!phone) return reply('❌ Mention, reply to a user, or provide a valid WhatsApp number.');
-        const updated = (config.monitors || []).filter(o => !this.identityStore.areSameIdentity(o, phone!));
-        await updateDoc(sessionRef, { monitors: updated });
-        await reply(`✅ Stopped monitoring +${phone}.`);
+        await handleRemoveMonitorCommand(commandContext);
         break;
       }
 
       case 'mute': {
-        if (!isGroup) return reply('❌ This command must be executed within WhatsApp groups.');
-        const rawTarget = extractMentionedJids(msg)[0] || extractQuotedParticipant(msg);
-        if (!rawTarget) return reply('⚠️ Mention or reply to a user to mute/track.');
-        const resolved = await this.identityStore.resolveJid(rawTarget, this.sock, chatJid);
-        const targetJid = resolved?.jid || normalizeJid(rawTarget);
-        const phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
-        if (!targetJid || !phone) return reply('⚠️ Could not resolve this LID to a verified WhatsApp number.');
-        const updated = Array.from(new Set([...(config.muted || []), phone]));
-        await updateDoc(sessionRef, { muted: updated });
-        await reply(`✅ Muted @${phone}`, [targetJid]);
+        await handleMuteCommand(commandContext);
         break;
       }
 
       case 'unmute': {
-        if (!isGroup) return reply('❌ This command must be executed within groups.');
-        const rawTarget = extractMentionedJids(msg)[0] || extractQuotedParticipant(msg);
-        if (!rawTarget) return reply('⚠️ Mention or reply to a user.');
-        const resolved = await this.identityStore.resolveJid(rawTarget, this.sock, chatJid);
-        const targetJid = resolved?.jid || normalizeJid(rawTarget);
-        const phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
-        if (!targetJid || !phone) return reply('⚠️ Could not resolve this LID to a verified WhatsApp number.');
-        const updated = (config.muted || []).filter(p => !this.identityStore.areSameIdentity(p, phone));
-        await updateDoc(sessionRef, { muted: updated });
-        await reply(`✅ Unmuted @${phone}`, [targetJid]);
+        await handleUnmuteCommand(commandContext);
         break;
       }
 
