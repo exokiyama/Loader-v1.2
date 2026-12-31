@@ -20,13 +20,6 @@ export async function handleHxCommand(c: any): Promise<boolean> {
     await c.reply('❌ HX requires an active WhatsApp connection.');
     return true;
   }
-  const started = c.beginHxRun(c.chatJid);
-  if (!started.ok) {
-    if (started.reason === 'active') await c.reply(`⚠️ An HX loop is already active. Use ${c.prefix}hx stop first.`);
-    else await c.reply(`⏳ HX cooldown active. Try again in ${started.waitSeconds}s.`);
-    return true;
-  }
-
   const contextInfo = c.msg?.message?.extendedTextMessage?.contextInfo
     || c.msg?.message?.imageMessage?.contextInfo
     || c.msg?.message?.videoMessage?.contextInfo
@@ -40,11 +33,16 @@ export async function handleHxCommand(c: any): Promise<boolean> {
     return mentionTokens.some((token: string) => digits === token || digits.endsWith(token) || token.endsWith(digits));
   });
   if (mentionTokens.length > 0 && mentions.length === 0) {
-    c.stopHxLoop(c.chatJid, false);
     await c.reply('❌ Could not verify the @mention(s). Select users with WhatsApp mention autocomplete and retry.');
     return true;
   }
 
+  const started = c.beginHxRun(c.chatJid);
+  if (!started.ok) {
+    if (started.reason === 'active') await c.reply(`⚠️ An HX loop is already active. Use ${c.prefix}hx stop first.`);
+    else await c.reply(`⏳ HX cooldown active. Try again in ${started.waitSeconds}s.`);
+    return true;
+  }
   const runId = started.runId;
   let sentCount = 0;
   const maxSends = 5;
