@@ -499,6 +499,7 @@ export class WhatsAppBotInstance {
   private lpcActiveChatJid: string | null = null;
   private lpcFooterCounts = new Map<string, number>();
   private haxFooterCounts = new Map<string, number>();
+  private tempFooterCounts = new Map<string, number>();
   // HX custom-message loop: bounded to five sends; delay is configurable per session.
   private hxTimer: NodeJS.Timeout | null = null;
   private hxActive = false;
@@ -2958,11 +2959,15 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
         const activeTemplates = latestConfig?.tempTexts || [];
         if (activeTemplates.length === 0) return;
         const pickText = activeTemplates[Math.floor(Math.random() * activeTemplates.length)];
-        const textToSend = `${pickText}\n\n${getRandomWatermark()}`;
+        const footerCount = (this.tempFooterCounts.get(chatJid) || 0) + 1;
+        const textToSend = `${pickText}\n\n${getRandomWatermark()}\n乂 ❥ ${footerCount} 父 ✧`;
         if (!this.isTempTickActive(chatJid, interval, expectedConnGen, expectedTempGen)) {
           return;
         }
-        await this.sendSafe(chatJid, { text: textToSend });
+        const sent = await this.sendSafe(chatJid, { text: textToSend });
+        if (sent) {
+          this.tempFooterCounts.set(chatJid, footerCount);
+        }
       } catch (err: any) {
         if (this.isTempTickActive(chatJid, interval, expectedConnGen, expectedTempGen)) {
           await this.addLog('error', `Temp Spammer error: ${err.message}`);
