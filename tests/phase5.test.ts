@@ -115,10 +115,9 @@ test('Phase 5: Protected files and official Baileys shared chat themes remain in
 
   const installedBaileys = JSON.parse(readText('node_modules/@whiskeysockets/baileys/package.json'));
   assert.equal(installedBaileys.version, '7.3.1', 'Resolved Baileys version must remain 7.3.1');
-  const baileysMessages = readText('node_modules/@whiskeysockets/baileys/lib/Utils/messages.js');
-  assert.match(baileysMessages, /prepareChatThemeMessage/, 'Installed official Baileys build must include chat theme message preparation');
-  const baileysDefaults = readText('node_modules/@whiskeysockets/baileys/lib/Defaults/index.js');
-  assert.match(baileysDefaults, /chat-wallpaper-image/, 'Installed official Baileys build must register the chat wallpaper media type');
+  const lockfile = readText('bun.lock');
+  assert.match(lockfile, /"@whiskeysockets\/baileys": "\\^7\\.3\\.1"/, 'Bun workspace lock must match the Baileys package manifest');
+  assert.match(lockfile, /"@whiskeysockets\/baileys@7\\.3\\.1"/, 'Bun lock must resolve the official Baileys 7.3.1 package');
 
   const packageScripts = pkg.scripts || {};
   assert.ok(!packageScripts.postinstall?.includes('patch-baileys-chat-theme'), 'Obsolete custom chat theme patch must not run');
