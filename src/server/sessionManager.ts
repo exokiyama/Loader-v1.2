@@ -1638,18 +1638,6 @@ export class WhatsAppBotInstance {
       };
     }
 
-    const rate = this.reserveLpcRateLimit(chatJid);
-    if (rate.allowed === false) {
-      return {
-        sent: false,
-        mentionedJids: [],
-        skippedInvalid: [],
-        skippedUnverified: [],
-        truncatedCount: 0,
-        error: rate.reason
-      };
-    }
-
     // Cancel any previous in-flight LPC lookup for this session
     this.cancelActiveLpc();
     const controller = new AbortController();
@@ -1705,6 +1693,20 @@ export class WhatsAppBotInstance {
 
       if (controller.signal.aborted || this.connectGeneration !== generation || this.sock !== socket || !this.isConnected) {
         return { sent: false, mentionedJids: [], skippedInvalid: invalidTokens, skippedUnverified, truncatedCount, cancelled: true };
+      }
+
+      // Reserve the per-chat/session limit only after target and template validation,
+      // so invalid requests do not consume the user's one-time LPC send allowance.
+      const rate = this.reserveLpcRateLimit(chatJid);
+      if (rate.allowed === false) {
+        return {
+          sent: false,
+          mentionedJids: [],
+          skippedInvalid: invalidTokens,
+          skippedUnverified,
+          truncatedCount,
+          error: rate.reason
+        };
       }
 
       // Format: @mentions, safe LPC template line, watermark, then live per-chat count.
