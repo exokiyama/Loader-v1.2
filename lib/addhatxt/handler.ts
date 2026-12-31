@@ -1,5 +1,5 @@
 import {isAddHatxtCommand} from './cases.js';
-type Mutate=(fileName:string,mutate:(lines:string[])=>string[])=>Promise<{ok:boolean;skipped?:boolean;stale?:boolean}>;
+type Mutate=(fileName:'hater.txt'|'mon.txt',mutate:(lines:string[])=>string[])=>Promise<{ok:boolean;skipped?:boolean;stale?:boolean}>;
 export interface AddHatxtCommandContext{content:string;mutateSessionTemplateLines:Mutate;reply:(text:string)=>Promise<void>;}
 export async function handleAddHatxtCommand(c:AddHatxtCommandContext,command='addhatxt'):Promise<boolean>{
 if(!isAddHatxtCommand(command))return false;
