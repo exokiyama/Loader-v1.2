@@ -79,7 +79,7 @@ export async function handleNukeCommand(c: any): Promise<boolean> {
         || (resolved?.pnJid ? c.extractUserPart(resolved.pnJid) : '');
       if (
         isConfiguredOwner(jid, ownerIds, normalize)
-        || (resolvedPhone && ownerIds.some((owner: any) => String(owner).replace(/\\D/g, '') === String(resolvedPhone).replace(/\\D/g, '')))
+        || (resolvedPhone && ownerIds.some((owner: any) => String(owner).replace(/\D/g, '') === String(resolvedPhone).replace(/\D/g, '')))
       ) {
         protectedJids.add(jid);
       }
