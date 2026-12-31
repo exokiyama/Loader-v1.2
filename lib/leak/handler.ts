@@ -1,1 +1,67 @@
-import {isLeakCommand} from './cases.js'; export async function handleLeakCommand(c:any):Promise<boolean>{if(!isLeakCommand(c.cmd))return false;const s=c.sessionManager;const sub=c.args[1]?.toLowerCase();if(sub==='start'){if(s.leakChats.has(c.chatJid)){await c.reply('⚠️ Leak cascade already running in this chat.');return true;}if(s.isLifecycleBlocked()||!s.isConnected){await c.reply('⚠️ Session is not active right now. Please retry once connected.');return true;}const conn=s.connectGeneration,gen=s.leakLoopGeneration;s.leakChats.add(c.chatJid);await s.persistActiveLoopsState();if(!s.isConnected||s.isLifecycleBlocked()||s.connectGeneration!==conn||s.leakLoopGeneration!==gen||!s.leakChats.has(c.chatJid))return true;const delaySec=c.config.delays?.leak||30;s.startLeakLoop(c.chatJid,delaySec);await c.reply(`✅ *LEAKED IMAGES STARTED* - Dispatching images every ${delaySec}s.`);}else if(sub==='stop'){s.leakChats.delete(c.chatJid);const timer=s.leakIntervals.get(c.chatJid);if(timer){clearInterval(timer);s.leakIntervals.delete(c.chatJid);}await s.persistActiveLoopsState();await c.reply('✅ Leak cascade terminated in this chat.');}else await c.reply(`🖼️ *Leak Command Guide*:\nUsage: ${c.prefix}leak [start|stop]\nEdit leak targets and list on the Dashboard!`);return true;}
+import { isLeakCommand } from './cases.js';
+
+export async function handleLeakCommand(c: any): Promise<boolean> {
+  if (!isLeakCommand(c.cmd)) {
+    return false;
+  }
+
+  const session = c.sessionManager;
+  const subCommand = c.args[1]?.toLowerCase();
+
+  if (subCommand === 'start') {
+    if (session.leakChats.has(c.chatJid)) {
+      await c.reply('⚠️ Leak cascade already running in this chat.');
+      return true;
+    }
+
+    if (session.isLifecycleBlocked() || !session.isConnected) {
+      await c.reply('⚠️ Session is not active right now. Please retry once connected.');
+      return true;
+    }
+
+    const connectionGeneration = session.connectGeneration;
+    const loopGeneration = session.leakLoopGeneration;
+
+    session.leakChats.add(c.chatJid);
+    await session.persistActiveLoopsState();
+
+    const canStart =
+      session.isConnected &&
+      !session.isLifecycleBlocked() &&
+      session.connectGeneration === connectionGeneration &&
+      session.leakLoopGeneration === loopGeneration &&
+      session.leakChats.has(c.chatJid);
+
+    if (!canStart) {
+      return true;
+    }
+
+    const delaySeconds = c.config.delays?.leak || 30;
+    session.startLeakLoop(c.chatJid, delaySeconds);
+
+    await c.reply(
+      `✅ *LEAKED IMAGES STARTED* - Dispatching images every ${delaySeconds}s.`
+    );
+    return true;
+  }
+
+  if (subCommand === 'stop') {
+    session.leakChats.delete(c.chatJid);
+
+    const timer = session.leakIntervals.get(c.chatJid);
+    if (timer) {
+      clearInterval(timer);
+      session.leakIntervals.delete(c.chatJid);
+    }
+
+    await session.persistActiveLoopsState();
+    await c.reply('✅ Leak cascade terminated in this chat.');
+    return true;
+  }
+
+  await c.reply(
+    `🖼️ *Leak Command Guide*:\\nUsage: ${c.prefix}leak [start|stop]\\nEdit leak targets and list on the Dashboard!`
+  );
+
+  return true;
+}
