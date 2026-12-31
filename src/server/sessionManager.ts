@@ -1858,6 +1858,9 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
       normalizeBanCheckNumber, checkBanStatus, formatBanCheckReport, fs, path, process, env: process.env,
       sendSafe: (jid: string, payload: any, options?: any) => this.sendSafe(jid, payload, options),
       sessionManager: this, senderJid, senderPhone, mainOwnerLids,
+      stopHaxCommandState: () => { this.isHaxRunning = false; this.haxChatJid = null; if (this.haxTimer) { clearTimeout(this.haxTimer); this.haxTimer = null; } },
+      persistActiveLoopsStateForCommand: () => this.persistActiveLoopsState(),
+      cancelActiveLpc: () => this.cancelActiveLpc(),
       isOwnerIdentity, saveSession, getActiveSessionIds: () => SessionManager.getActiveSessionIds(),
       getOrCreateInstance: (id: string) => SessionManager.getOrCreateInstance(id), formatNodePairingCard
     };
