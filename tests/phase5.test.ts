@@ -116,16 +116,20 @@ test('Phase 5: TemplateFilesManager remains strictly session-scoped with unsaved
 
 test('Phase 5: Protected files and Phase 6 style reference remain intact', () => {
   const pkg = JSON.parse(readText('package.json'));
-  assert.match(pkg.dependencies?.['@whiskeysockets/baileys'] || '', /github:WhiskeySockets\/Baileys#b3c2d0c5e9a48ba955cf56fe4f1ecd2a98df5f32&path:\/packages\/baileys/, 'Baileys must resolve from the feature-enabled package workspace');
+  assert.equal(pkg.dependencies?.['@whiskeysockets/baileys'], '^7.0.0-rc13', 'Baileys package range must be preserved');
 
   const installedBaileys = JSON.parse(readText('node_modules/@whiskeysockets/baileys/package.json'));
   assert.equal(installedBaileys.version, '7.3.1', 'Resolved Baileys version must remain 7.3.1');
   const baileysMessages = readText('node_modules/@whiskeysockets/baileys/lib/Utils/messages.js');
+  assert.match(baileysMessages, /prepareChatThemeMessage/, 'Installed Baileys build must include chat theme compatibility patch');
+  const baileysDefaults = readText('node_modules/@whiskeysockets/baileys/lib/Defaults/index.js');
+  assert.match(baileysDefaults, /chat-wallpaper-image/, 'Installed Baileys build must register the chat wallpaper media type');
+  const baileysMessages = readText('node_modules/@whiskeysockets/baileys/lib/Utils/messages.js');
   assert.match(baileysMessages, /prepareChatThemeMessage/, 'Installed Baileys build must include chat theme message support');
 
-  const pnpmLockPath = path.join(ROOT, 'pnpm-lock.yaml');
-  assert.ok(fs.existsSync(pnpmLockPath), 'pnpm-lock.yaml must exist');
-  assert.ok(fs.statSync(pnpmLockPath).size > 0, 'pnpm-lock.yaml must not be empty');
+  const bunLockPath = path.join(ROOT, 'bun.lock');
+  assert.ok(fs.existsSync(bunLockPath), 'bun.lock must exist');
+  assert.ok(fs.statSync(bunLockPath).size > 0, 'bun.lock must not be empty');
 
   const dataDir = path.join(ROOT, 'data');
   const dataEntries = fs.existsSync(dataDir) ? fs.readdirSync(dataDir).sort() : [];
