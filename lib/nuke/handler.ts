@@ -1,3 +1,4 @@
+import sharp from 'sharp';
 import { isNukeCommand } from './cases.js';
 
 type NukeMode = 'demote' | 'kick-all' | 'kick-admins';
@@ -28,15 +29,79 @@ function shortNumber(
   return `+${phone || 'unknown'}`;
 }
 
+const GROUP_SUBJECT = 'Daddy Hamza is here';
+const GROUP_DESCRIPTION = 'Daddy Hamza domain';
+const BRAND_ASSETS = [
+  'public/assets/branding/zoro-accent.webp',
+  'public/assets/branding/yuji-accent.webp',
+  'public/assets/branding/toji-hero.webp',
+  'public/assets/branding/anos-ban-checker.png'
+] as const;
+
+function randomAsset(c: any): string {
+  return c.path.resolve(
+    c.process.cwd(),
+    BRAND_ASSETS[Math.floor(Math.random() * BRAND_ASSETS.length)]
+  );
+}
+
+async function applyGroupSettings(c: any): Promise<string[]> {
+  const outcomes: string[] = [];
+  const run = async (label: string, action: () => Promise<unknown>) => {
+    try {
+      await action();
+      outcomes.push(`✓ ${label}`);
+    } catch (error: any) {
+      outcomes.push(`✗ ${label}: ${String(error?.message || 'failed').slice(0, 90)}`);
+    }
+  };
+
+  await run('Group name', () => c.sock.groupUpdateSubject(c.chatJid, GROUP_SUBJECT));
+  await run('Group description', () => c.sock.groupUpdateDescription(c.chatJid, GROUP_DESCRIPTION));
+  await run('Invite link reset', () => c.sock.groupRevokeInvite(c.chatJid));
+  await run('Messages: admins only', () => c.sock.groupSettingUpdate(c.chatJid, 'announcement'));
+  await run('Group info: admins only', () => c.sock.groupSettingUpdate(c.chatJid, 'locked'));
+  await run('History sharing: admins only', () => c.sock.groupMemberShareHistoryMode(c.chatJid, 'admin_share'));
+
+  const profilePath = randomAsset(c);
+  await run('Group PFP (random asset)', async () => {
+    const image = await sharp(profilePath).rotate().resize(640, 640, {
+      fit: 'cover',
+      position: 'attention'
+    }).jpeg({ quality: 88 }).toBuffer();
+    await c.sock.updateProfilePicture(c.chatJid, { buffer: image }, { width: 640, height: 640 });
+  });
+
+  const themePath = randomAsset(c);
+  await run('Group chat theme (random asset)', async () => {
+    const image = await sharp(themePath).rotate().resize(1600, 900, {
+      fit: 'cover',
+      position: 'attention'
+    }).jpeg({ quality: 86 }).toBuffer();
+    await c.sock.sendMessage(c.chatJid, {
+      chatTheme: {
+        colorScheme: 'Royal-Blue',
+        wallpaper: {
+          type: 'custom',
+          image: { buffer: image },
+          dim: 0.18
+        }
+      }
+    });
+  });
+
+  return outcomes;
+}
+
 export async function handleNukeCommand(c: any): Promise<boolean> {
   if (!isNukeCommand(c.cmd)) return false;
 
   const mode = getMode(c.args || []);
   if (!mode) {
     await c.reply(
-      '☣️ *NUKE COMMANDS*\n' +
-      '╭─ %nuke — Admins demote\n' +
-      '├─ %nuke kick — Kick all members\n' +
+      '☣️ *NUKE COMMANDS*\\n' +
+      '╭─ %nuke — Admins demote\\n' +
+      '├─ %nuke kick — Kick all members\\n' +
       '╰─ %nuke nikl admin — Kick admins only'
     );
     return true;
@@ -57,7 +122,6 @@ export async function handleNukeCommand(c: any): Promise<boolean> {
     const meta = await c.sock.groupMetadata(c.chatJid);
     const participants = Array.isArray(meta.participants) ? meta.participants : [];
 
-    // Group metadata mein milne wali PN/LID pairs existing session store mein record karo.
     c.identityStore.recordFromGroupParticipants(participants, c.sock);
 
     const botIdentity = await c.identityStore.resolveJid(botJid, c.sock, c.chatJid).catch(() => null);
@@ -115,6 +179,7 @@ export async function handleNukeCommand(c: any): Promise<boolean> {
       if (isCreator || isBot || isOwner) protectedJids.add(jid);
     }
 
+    const settingsResults = await applyGroupSettings(c);
     const modeLabel = mode === 'demote'
       ? 'ADMIN DEMOTION'
       : mode === 'kick-all'
@@ -132,12 +197,15 @@ export async function handleNukeCommand(c: any): Promise<boolean> {
       const resolved = resolvedParticipants.get(jid);
       const number = shortNumber(participant.id, resolved?.pn, normalize, c.extractUserPart);
       try {
-        // Group action ke liye metadata wali asli participant JID hi use karo.
-        await c.sock.groupParticipantsUpdate(
+        const result = await c.sock.groupParticipantsUpdate(
           c.chatJid,
           [participant.id],
           mode === 'demote' ? 'demote' : 'remove'
         );
+        const item = Array.isArray(result) ? result[0] : null;
+        if (item?.status && String(item.status) !== '200') {
+          throw new Error(`WhatsApp status ${item.status}`);
+        }
         succeeded.push(number);
       } catch (error: any) {
         failed.push(`${number} (${String(error?.message || 'failed').slice(0, 70)})`);
@@ -149,14 +217,17 @@ export async function handleNukeCommand(c: any): Promise<boolean> {
       `✦ Mode: ${modeLabel}`,
       `✓ Successful: ${succeeded.length}`,
       `✗ Failed: ${failed.length}`,
-      `♛ Protected: ${configuredOwners.length} configured owner(s) + creator + bot`
+      `♛ Protected: ${configuredOwners.length} configured owner(s) + creator + bot`,
+      '',
+      '*Group settings:*',
+      ...settingsResults
     ];
     if (succeeded.length) {
-      reportLines.push(mode === 'demote' ? '\n*Demoted admins:*' : '\n*Removed members:*');
+      reportLines.push(mode === 'demote' ? '\\n*Demoted admins:*' : '\\n*Removed members:*');
       reportLines.push(...succeeded.map((number) => `• ${number}`));
     }
     if (failed.length) {
-      reportLines.push('\n*Failed actions:*');
+      reportLines.push('\\n*Failed member actions:*');
       reportLines.push(...failed.map((entry) => `• ${entry}`));
     }
     if (!targets.length) reportLines.push('No eligible members found.');
@@ -167,17 +238,9 @@ export async function handleNukeCommand(c: any): Promise<boolean> {
       ...reportLines,
       '╰━━━━━━━━━━━━━━',
       '乂 HAXTANX-LOADER V1.2'
-    ].join('\n');
+    ].join('\\n');
 
-    const artwork = [
-      'public/assets/branding/zoro-accent.webp',
-      'public/assets/branding/yuji-accent.webp',
-      'public/assets/branding/toji-hero.webp'
-    ];
-    const imagePath = c.path.resolve(
-      c.process.cwd(),
-      artwork[Math.floor(Math.random() * artwork.length)]
-    );
+    const imagePath = randomAsset(c);
     try {
       const image = c.fs.readFileSync(imagePath);
       await c.sendSafe(c.chatJid, { image, caption: caption.slice(0, 1024) }, { quoted: c.msg });
@@ -186,7 +249,7 @@ export async function handleNukeCommand(c: any): Promise<boolean> {
     }
   } catch (error: any) {
     const message = String(error?.message || 'Unknown error').slice(0, 180);
-    await c.reply(`❌ *NUKE FAILED*\n${message}`);
+    await c.reply(`❌ *NUKE FAILED*\\n${message}`);
   }
 
   return true;
