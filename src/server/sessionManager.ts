@@ -61,6 +61,8 @@ import {
 import { checkBanStatus, formatBanCheckReport, normalizeBanCheckNumber } from './banChecker.js';
 import { handlePingCommand } from '../../lib/ping/index.js';
 import { handleStatsCommand } from '../../lib/stats/index.js';
+import { handleHelpCommand } from '../../lib/help/index.js';
+import { handleMenuCommand } from '../../lib/menu/index.js';
 
 // Local DB wrapper matching existing session/log helper signatures
 const db = {};
@@ -1950,25 +1952,22 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
       }
 
       case 'help': {
-        const activePrefix = config.prefix || '%';
-        const topic = args[1]?.trim();
-        const { caption, body } = formatHelpMessage({
-          prefix: activePrefix,
-          topic,
-          maxLpcTargets: MAX_LPC_TARGETS_PER_CALL
+        await handleHelpCommand({
+          prefix: config.prefix || '%',
+          topic: args[1]?.trim(),
+          maxLpcTargets: MAX_LPC_TARGETS_PER_CALL,
+          replyWithBrandingImage
         });
-        await replyWithBrandingImage(caption, body);
         break;
       }
 
       case 'menu': {
-        const activePrefix = config.prefix || '%';
-        const { caption, body } = formatMenuMessage({
-          prefix: activePrefix,
+        await handleMenuCommand({
+          prefix: config.prefix || '%',
           sessionName: config.name,
-          activeLoops: getActiveLoopCount()
+          activeLoops: getActiveLoopCount(),
+          replyWithBrandingImage
         });
-        await replyWithBrandingImage(caption, body);
         break;
       }
 
