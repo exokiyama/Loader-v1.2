@@ -6,7 +6,7 @@ export async function handleAddBotCommand(c: any): Promise<boolean> {
   const isMain = c.isOwnerIdentity(c.config.owners, c.config.phoneNumber, botJid, botLid, c.senderJid, c.identityStore, c.mainOwnerLids);
   if (!isMain) { await c.reply('❌ Unauthorized: Only a registered session owner can provision new WhatsApp bot nodes.'); return true; }
   const rawPhone = c.args[1]?.trim();
-  const phone = rawPhone?.replace(/\\D/g, '');
+  const phone = rawPhone?.replace(/\D/g, '');
   if (!phone || phone.length < 10 || phone.length > 15) {
     await c.reply(`❌ Usage: ${c.prefix}addbot 92XXXXXXXXXX (Include country code, no + or spaces)`);
     return true;
