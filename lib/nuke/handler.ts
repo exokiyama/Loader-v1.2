@@ -1,54 +1,193 @@
 import { isNukeCommand } from './cases.js';
 
+type NukeMode = 'demote' | 'kick-all' | 'kick-admins';
+
+function getMode(args: string[]): NukeMode | null {
+  const sub = args.slice(1).map((part: string) => part.toLowerCase());
+  if (sub.length === 0) return 'demote';
+  if (sub.length === 1 && sub[0] === 'kick') return 'kick-all';
+  if (sub.length === 2 && sub[0] === 'nikl' && sub[1] === 'admin') return 'kick-admins';
+  return null;
+}
+
+function ownerIdentity(owner: unknown, normalize: (value: string) => string): string {
+  const value = String(owner ?? '').trim();
+  if (!value) return '';
+  if (value.includes('@')) return normalize(value);
+  const digits = value.replace(/\D/g, '');
+  return digits ? normalize(`${digits}@s.whatsapp.net`) : '';
+}
+
+function shortNumber(
+  jid: string,
+  resolvedPhone: string | null | undefined,
+  normalize: (value: string) => string,
+  extractUserPart: (value: string) => string
+): string {
+  const phone = resolvedPhone || extractUserPart(normalize(jid));
+  return `+${phone || 'unknown'}`;
+}
+
 export async function handleNukeCommand(c: any): Promise<boolean> {
   if (!isNukeCommand(c.cmd)) return false;
-  if (!c.isGroup) {
-    await c.reply('❌ Command restricted to active WhatsApp Groups.');
+
+  const mode = getMode(c.args || []);
+  if (!mode) {
+    await c.reply(
+      '☣️ *NUKE COMMANDS*\n' +
+      '╭─ %nuke — Admins demote\n' +
+      '├─ %nuke kick — Kick all members\n' +
+      '╰─ %nuke nikl admin — Kick admins only'
+    );
     return true;
   }
+
+  if (!c.isGroup) {
+    await c.reply('❌ *NUKE ABORTED* — Ye command sirf groups mein use ho sakti hai.');
+    return true;
+  }
+
+  const succeeded: string[] = [];
+  const failed: string[] = [];
+  const botJid = c.jidNormalizedUser(c.sock.user.id);
+  const normalize = (jid: string) => c.jidNormalizedUser(jid);
+  const ownerIds = Array.isArray(c.config.owners) ? c.config.owners : [];
+
   try {
     const meta = await c.sock.groupMetadata(c.chatJid);
-    const botJid = c.jidNormalizedUser(c.sock.user.id);
-    const me = meta.participants.find((p: any) => c.jidNormalizedUser(p.id) === botJid);
-    if (!me || !me.admin) {
-      await c.reply('❌ Nuke cancelled: Bot requires active group administrative privileges.');
+    const participants = Array.isArray(meta.participants) ? meta.participants : [];
+
+    // Group metadata mein milne wali PN/LID pairs existing session store mein record karo.
+    c.identityStore.recordFromGroupParticipants(participants, c.sock);
+
+    const botIdentity = await c.identityStore.resolveJid(botJid, c.sock, c.chatJid).catch(() => null);
+    const creatorJid = meta.owner ? normalize(meta.owner) : '';
+    const creatorIdentity = creatorJid
+      ? await c.identityStore.resolveJid(creatorJid, c.sock, c.chatJid).catch(() => null)
+      : null;
+
+    const resolvedParticipants = new Map<string, any>();
+    for (const participant of participants) {
+      const jid = normalize(participant.id);
+      const resolved = await c.identityStore.resolveJid(jid, c.sock, c.chatJid).catch(() => null);
+      resolvedParticipants.set(jid, resolved);
+    }
+
+    const sameIdentity = (first?: string | null, second?: string | null): boolean => {
+      if (!first || !second) return false;
+      return c.identityStore.areSameIdentity(first, second);
+    };
+
+    const bot = participants.find((participant: any) => {
+      const jid = normalize(participant.id);
+      const resolved = resolvedParticipants.get(jid);
+      return sameIdentity(jid, botJid)
+        || sameIdentity(resolved?.pnJid, botIdentity?.pnJid)
+        || sameIdentity(resolved?.lidJid, botIdentity?.lidJid);
+    });
+
+    if (!bot?.admin) {
+      await c.reply('❌ *NUKE ABORTED* — Bot ko group admin banana zaroori hai.');
       return true;
     }
-    const isSuperAdmin = me.admin === 'superadmin';
 
-    await c.reply('☣️ *NUKE LOADED* - Phase 1: Lockdown & Reclamation initiated.');
-    await c.sock.groupUpdateSubject(c.chatJid, '☣️ DOMAIN SHATTERED ☣️').catch(() => {});
-    await c.sock.groupUpdateDescription(c.chatJid, 'Reclaimed by HAXTANX-LOADER V1.2 admin.').catch(() => {});
-    await c.sock.groupSettingUpdate(c.chatJid, 'locked').catch(() => {});
-    await c.sock.groupSettingUpdate(c.chatJid, 'announcement').catch(() => {});
-    await c.sock.groupRevokeInvite(c.chatJid).catch(() => {});
+    const configuredOwners = ownerIds
+      .map((owner: unknown) => ownerIdentity(owner, normalize))
+      .filter(Boolean);
 
-    await c.reply('☣️ Lockdown completed. Phase 2: Removing permissions.');
-    const otherAdmins = meta.participants.filter((p: any) => {
-      const pj = c.jidNormalizedUser(p.id);
-      const pp = pj.split('@')[0];
-      const isProt = c.config.owners?.includes(pp) || pj === botJid;
-      return p.admin && !isProt;
-    });
-    for (const item of otherAdmins) {
-      await c.sock.groupParticipantsUpdate(c.chatJid, [item.id], 'demote').catch(() => {});
-      await c.delay(1200);
+    const protectedJids = new Set<string>();
+    for (const participant of participants) {
+      const jid = normalize(participant.id);
+      const resolved = resolvedParticipants.get(jid);
+      const isCreator = participant.admin === 'superadmin'
+        || sameIdentity(jid, creatorJid)
+        || sameIdentity(resolved?.pnJid, creatorIdentity?.pnJid)
+        || sameIdentity(resolved?.lidJid, creatorIdentity?.lidJid);
+      const isBot = sameIdentity(jid, botJid)
+        || sameIdentity(resolved?.pnJid, botIdentity?.pnJid)
+        || sameIdentity(resolved?.lidJid, botIdentity?.lidJid);
+      const isOwner = configuredOwners.some((ownerJid: string) =>
+        sameIdentity(jid, ownerJid)
+        || sameIdentity(resolved?.pnJid, ownerJid)
+        || sameIdentity(resolved?.lidJid, ownerJid)
+      );
+
+      if (isCreator || isBot || isOwner) protectedJids.add(jid);
     }
 
-    await c.reply('☣️ Permissions purged. Phase 3: Purging non-protected group targets...');
-    const targets = meta.participants.filter((p: any) => {
-      const pj = c.jidNormalizedUser(p.id);
-      const pp = pj.split('@')[0];
-      const isProt = c.config.owners?.includes(pp) || pj === botJid;
-      return !isProt && (!p.admin || isSuperAdmin);
+    const modeLabel = mode === 'demote'
+      ? 'ADMIN DEMOTION'
+      : mode === 'kick-all'
+        ? 'MEMBER CLEAR'
+        : 'ADMIN REMOVAL';
+
+    const targets = participants.filter((participant: any) => {
+      if (protectedJids.has(normalize(participant.id))) return false;
+      if (mode === 'demote' || mode === 'kick-admins') return Boolean(participant.admin);
+      return true;
     });
-    for (const target of targets) {
-      await c.sock.groupParticipantsUpdate(c.chatJid, [target.id], 'remove').catch(() => {});
-      await c.delay(1500);
+
+    for (const participant of targets) {
+      const jid = normalize(participant.id);
+      const resolved = resolvedParticipants.get(jid);
+      const number = shortNumber(participant.id, resolved?.pn, normalize, c.extractUserPart);
+      try {
+        // Group action ke liye metadata wali asli participant JID hi use karo.
+        await c.sock.groupParticipantsUpdate(
+          c.chatJid,
+          [participant.id],
+          mode === 'demote' ? 'demote' : 'remove'
+        );
+        succeeded.push(number);
+      } catch (error: any) {
+        failed.push(`${number} (${String(error?.message || 'failed').slice(0, 70)})`);
+      }
+      if (targets.length > 1) await c.delay(mode === 'demote' ? 1200 : 1500);
     }
-    await c.reply('☢️ *NUKE COMMAND CYCLE COMPLETE* - Group has been completely secure and wiped.');
-  } catch (e: any) {
-    await c.reply(`❌ Nuke sequence failed: ${e.message}`);
+
+    const reportLines = [
+      `✦ Mode: ${modeLabel}`,
+      `✓ Successful: ${succeeded.length}`,
+      `✗ Failed: ${failed.length}`,
+      `♛ Protected: ${configuredOwners.length} configured owner(s) + creator + bot`
+    ];
+    if (succeeded.length) {
+      reportLines.push(mode === 'demote' ? '\n*Demoted admins:*' : '\n*Removed members:*');
+      reportLines.push(...succeeded.map((number) => `• ${number}`));
+    }
+    if (failed.length) {
+      reportLines.push('\n*Failed actions:*');
+      reportLines.push(...failed.map((entry) => `• ${entry}`));
+    }
+    if (!targets.length) reportLines.push('No eligible members found.');
+
+    const caption = [
+      '☣️ *ＮＵＫＥ  ＲＥＰＯＲＴ*',
+      '╭━━━━━━━━━━━━━━',
+      ...reportLines,
+      '╰━━━━━━━━━━━━━━',
+      '乂 HAXTANX-LOADER V1.2'
+    ].join('\n');
+
+    const artwork = [
+      'public/assets/branding/zoro-accent.webp',
+      'public/assets/branding/yuji-accent.webp',
+      'public/assets/branding/toji-hero.webp'
+    ];
+    const imagePath = c.path.resolve(
+      c.process.cwd(),
+      artwork[Math.floor(Math.random() * artwork.length)]
+    );
+    try {
+      const image = c.fs.readFileSync(imagePath);
+      await c.sendSafe(c.chatJid, { image, caption: caption.slice(0, 1024) }, { quoted: c.msg });
+    } catch {
+      await c.reply(caption);
+    }
+  } catch (error: any) {
+    const message = String(error?.message || 'Unknown error').slice(0, 180);
+    await c.reply(`❌ *NUKE FAILED*\n${message}`);
   }
+
   return true;
 }
