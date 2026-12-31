@@ -94,6 +94,9 @@ import { handleWipeCommand } from '../../lib/wipe/index.js';
 import { handleRmHaterCommand } from '../../lib/rmhater/index.js';
 import { handleHatersCommand } from '../../lib/haters/index.js';
 import { handleAddBotCommand } from '../../lib/addbot/index.js';
+import { handleStopCommand } from '../../lib/stop/index.js';
+import { handleStopAllCommand } from '../../lib/stopall/index.js';
+import { handleStopLpcCommand } from '../../lib/stoplpc/index.js';
 
 // Local DB wrapper matching existing session/log helper signatures
 const db = {};
@@ -2151,28 +2154,7 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
   break;
 }
       case 'stop': {
-        const target = args[1]?.toLowerCase();
-        if (target === 'hax') {
-          this.isHaxRunning = false;
-          this.haxChatJid = null;
-          if (this.haxTimer) {
-            clearTimeout(this.haxTimer);
-            this.haxTimer = null;
-          }
-          await this.persistActiveLoopsState();
-          await reply('✅ Hax spam loop has been terminated.');
-        } else if (target === 'lpc' || target === 'all') {
-          const cancelled = this.cancelActiveLpc();
-          await this.persistActiveLoopsState();
-          await reply(cancelled ? '✅ Pending LPC mention cancelled.' : 'ℹ️ No repeating LPC loop is active (LPC is one-time only).');
-        } else {
-          this.isHaxRunning = false;
-          this.haxChatJid = null;
-          this.cancelActiveLpc();
-          if (this.haxTimer) { clearTimeout(this.haxTimer); this.haxTimer = null; }
-          await this.persistActiveLoopsState();
-          await reply('🛡️ All active background operations successfully stopped.');
-        }
+        await handleStopCommand(commandContext);
         break;
       }
 
@@ -2204,11 +2186,8 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
         );
         break;
       }
-
-      case 'stoplpc': {
-        const cancelled = this.cancelActiveLpc();
-        await this.persistActiveLoopsState();
-        await reply(cancelled ? '✅ Pending LPC mention cancelled.' : 'ℹ️ No repeating LPC loop is active (LPC is one-time only).');
+      case 'stopall': {
+        await handleStopAllCommand(commandContext);
         break;
       }
 
