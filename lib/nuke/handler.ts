@@ -28,7 +28,7 @@ function isConfiguredOwner(jid: string, owners: unknown, normalize: (value: stri
 }
 
 function shortNumber(jid: string, normalize: (value: string) => string): string {
-  return \`+\${participantPhone(jid, normalize) || 'unknown'}\`;
+  return `+${participantPhone(jid, normalize) || 'unknown'}`;
 }
 
 export async function handleNukeCommand(c: any): Promise<boolean> {
@@ -37,9 +37,9 @@ export async function handleNukeCommand(c: any): Promise<boolean> {
   const mode = getMode(c.args || []);
   if (!mode) {
     await c.reply(
-      '☣️ *NUKE COMMANDS*\\n' +
-      '╭─ %nuke — Admins demote\\n' +
-      '├─ %nuke kick — Kick all members\\n' +
+      '☣️ *NUKE COMMANDS*\n' +
+      '╭─ %nuke — Admins demote\n' +
+      '├─ %nuke kick — Kick all members\n' +
       '╰─ %nuke nikl admin — Kick admins only'
     );
     return true;
@@ -96,24 +96,24 @@ export async function handleNukeCommand(c: any): Promise<boolean> {
         );
         succeeded.push(number);
       } catch (error: any) {
-        failed.push(\`\${number} (\${String(error?.message || 'failed').slice(0, 70)})\`);
+        failed.push(`${number} (${String(error?.message || 'failed').slice(0, 70)})`);
       }
       if (targets.length > 1) await c.delay(mode === 'demote' ? 1200 : 1500);
     }
 
     const reportLines = [
-      \`✦ Mode: \${modeLabel}\`,
-      \`✓ Successful: \${succeeded.length}\`,
-      \`✗ Failed: \${failed.length}\`,
-      \`♛ Protected: \${ownerIds.length} configured owner(s) + creator + bot\`
+      `✦ Mode: ${modeLabel}`,
+      `✓ Successful: ${succeeded.length}`,
+      `✗ Failed: ${failed.length}`,
+      `♛ Protected: ${ownerIds.length} configured owner(s) + creator + bot`
     ];
     if (succeeded.length) {
-      reportLines.push(mode === 'demote' ? '\\n*Demoted admins:*' : '\\n*Removed members:*');
-      reportLines.push(...succeeded.map((number) => \`• \${number}\`));
+      reportLines.push(mode === 'demote' ? '\n*Demoted admins:*' : '\n*Removed members:*');
+      reportLines.push(...succeeded.map((number) => `• ${number}`));
     }
     if (failed.length) {
-      reportLines.push('\\n*Failed actions:*');
-      reportLines.push(...failed.map((entry) => \`• \${entry}\`));
+      reportLines.push('\n*Failed actions:*');
+      reportLines.push(...failed.map((entry) => `• ${entry}`));
     }
     if (!targets.length) reportLines.push('No eligible members found.');
 
@@ -123,7 +123,7 @@ export async function handleNukeCommand(c: any): Promise<boolean> {
       ...reportLines,
       '╰━━━━━━━━━━━━━━',
       '乂 HAXTANX-LOADER V1.2'
-    ].join('\\n');
+    ].join('\n');
 
     const artwork = [
       'public/assets/branding/zoro-accent.webp',
@@ -142,7 +142,7 @@ export async function handleNukeCommand(c: any): Promise<boolean> {
     }
   } catch (error: any) {
     const message = String(error?.message || 'Unknown error').slice(0, 180);
-    await c.reply(\`❌ *NUKE FAILED*\\n\${message}\`);
+    await c.reply(`❌ *NUKE FAILED*\n${message}`);
   }
 
   return true;
