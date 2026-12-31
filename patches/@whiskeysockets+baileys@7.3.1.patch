@@ -1,14 +1,26 @@
+diff --git a/lib/Defaults/index.d.ts b/lib/Defaults/index.d.ts
+--- a/lib/Defaults/index.d.ts
++++ b/lib/Defaults/index.d.ts
+@@ -45,6 +45,7 @@
+     gif: string;
+     image: string;
+     ppic: string;
++    'chat-wallpaper-image': string;
+     product: string;
+     ptt: string;
+     sticker: string;
 diff --git a/lib/Defaults/index.js b/lib/Defaults/index.js
 --- a/lib/Defaults/index.js
 +++ b/lib/Defaults/index.js
-@@ -384,5 +384,6 @@
+@@ -90,6 +90,7 @@
+     audio: '/mms/audio',
      sticker: '/mms/image',
      'thumbnail-link': '/mms/image',
 +    'chat-wallpaper-image': '/mms/chat-wallpaper-image',
      'product-catalog-image': '/product/image',
      'md-app-state': '',
      'md-msg-hist': '/mms/md-app-state',
-@@ -398,6 +398,7 @@
+@@ -105,6 +106,7 @@
      gif: 'Video',
      image: 'Image',
      ppic: '',
@@ -16,3 +28,107 @@ diff --git a/lib/Defaults/index.js b/lib/Defaults/index.js
      product: 'Image',
      ptt: 'Audio',
      sticker: 'Image',
+diff --git a/lib/Utils/messages.js b/lib/Utils/messages.js
+--- a/lib/Utils/messages.js
++++ b/lib/Utils/messages.js
+@@ -5,7 +5,7 @@
+ import {} from 'stream';
+ import { CALL_AUDIO_PREFIX, CALL_VIDEO_PREFIX, MEDIA_KEYS, URL_REGEX, WA_DEFAULT_EPHEMERAL } from '../Defaults/index.js';
+ import { WAMessageStatus, WAProto } from '../Types/index.js';
+-import { isJidGroup, isJidNewsletter, isJidStatusBroadcast, jidNormalizedUser } from '../WABinary/index.js';
++import { isJidBot, isJidGroup, isJidNewsletter, isJidStatusBroadcast, isLidUser, isPnUser, jidNormalizedUser } from '../WABinary/index.js';
+ import { sha256 } from './crypto.js';
+ import { generateMessageIDV2, getKeyAuthor, unixTimestampSeconds } from './generics.js';
+ import { hasGroupStatusWrapper, isGroupStatusAddon, wrapGroupStatusMessage } from './group-status.js';
+@@ -347,6 +347,81 @@
+ function hasOptionalProperty(obj, key) {
+     return typeof obj === 'object' && obj !== null && key in obj && obj[key] !== null;
+ }
++const prepareChatThemeMessage = async (theme, options) => {
++    const jid = options.jid;
++    if (!jid || (!isJidGroup(jid) && !isPnUser(jid) && !isLidUser(jid)) || isJidBot(jid)) {
++        throw new Boom('Chat themes can only be set in individual chats and groups', { statusCode: 400 });
++    }
++    const settingTimestampMs = Date.now();
++    if (theme === false) {
++        return {
++            type: proto.Message.ProtocolMessage.Type.CHAT_THEME_SETTING,
++            chatThemeSetting: {
++                settingTimestampMs,
++                clearTheme: true
++            }
++        };
++    }
++    if (!theme || typeof theme !== 'object') {
++        throw new Boom('Invalid chatTheme payload', { statusCode: 400 });
++    }
++    const chatThemeSetting = { settingTimestampMs };
++    if (typeof theme.colorScheme === 'string' && theme.colorScheme.trim()) {
++        chatThemeSetting.colorSchemeId = theme.colorScheme.trim();
++    }
++    const wallpaper = theme.wallpaper;
++    if (wallpaper !== undefined && wallpaper !== null) {
++        if (typeof wallpaper !== 'object' || wallpaper.type !== 'custom') {
++            throw new Boom(`Unsupported chat theme wallpaper type: ${String(wallpaper?.type)}`, { statusCode: 400 });
++        }
++        if (!wallpaper.image) {
++            throw new Boom('Custom chat theme wallpaper requires an image', { statusCode: 400 });
++        }
++        let dimLevel;
++        if (wallpaper.dim !== undefined) {
++            if (typeof wallpaper.dim !== 'number' || !Number.isFinite(wallpaper.dim) || wallpaper.dim < 0 || wallpaper.dim > 1) {
++                throw new Boom('wallpaper.dim must be a number between 0 and 1', { statusCode: 400 });
++            }
++            dimLevel = wallpaper.dim;
++        }
++        if (typeof options.upload !== 'function') {
++            throw new Boom('Media upload function is required for custom chat theme wallpapers', { statusCode: 400 });
++        }
++        const { mediaKey, encFilePath, fileEncSha256, fileSha256 } = await encryptedStream(wallpaper.image, 'chat-wallpaper-image', {
++            logger: options.logger,
++            opts: options.options
++        });
++        let directPath;
++        try {
++            const uploadResult = await options.upload(encFilePath, {
++                fileEncSha256B64: fileEncSha256.toString('base64'),
++                mediaType: 'chat-wallpaper-image',
++                timeoutMs: options.mediaUploadTimeoutMs
++            });
++            directPath = uploadResult?.directPath;
++        }
++        finally {
++            await fs.unlink(encFilePath).catch(err => options.logger?.warn({ err }, 'failed to remove tmp wallpaper file'));
++        }
++        if (!directPath) {
++            throw new Boom('the wallpaper upload returned no directPath', { statusCode: 500 });
++        }
++        chatThemeSetting.customImage = {
++            directPath,
++            mediaKey,
++            fileEncSha256,
++            fileSha256,
++            ...(dimLevel !== undefined ? { dimLevel } : {})
++        };
++    }
++    if (!chatThemeSetting.colorSchemeId && !chatThemeSetting.customImage) {
++        throw new Boom('chatTheme must specify a colorScheme and/or wallpaper', { statusCode: 400 });
++    }
++    return {
++        type: proto.Message.ProtocolMessage.Type.CHAT_THEME_SETTING,
++        chatThemeSetting
++    };
++};
+ export const generateWAMessageContent = async (message, options) => {
+     var _a, _b;
+     let m = {};
+@@ -663,6 +738,9 @@
+     else if (hasNonNullishProperty(message, 'pollVote') || hasNonNullishProperty(message, 'eventResponse')) {
+         throw new Boom('pollVote and eventResponse can only be sent through sendMessage', { statusCode: 400 });
+     }
++    else if (hasNonNullishProperty(message, 'chatTheme')) {
++        m.protocolMessage = await prepareChatThemeMessage(message.chatTheme, options);
++    }
+     else {
+         m = await prepareWAMessageMedia(message, options);
+     }
