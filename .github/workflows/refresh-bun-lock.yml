@@ -1,8 +1,8 @@
 name: Refresh Bun lockfile
 
 on:
-  push:
-    branches: [fix/baileys-chat-theme-support]
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: write
