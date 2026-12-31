@@ -1889,6 +1889,7 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
         return true;
       },
       persistActiveLoopsState: () => this.persistActiveLoopsState(),
+      stopAllLoops: () => this.stopAllLoops(),
       executeSafeTempWipe: () => this.executeSafeTempWipe(),
       delay, jidNormalizedUser,
       extractMentionedJids, extractQuotedParticipant, normalizePhoneNumber, extractUserPart, normalizeJid,
