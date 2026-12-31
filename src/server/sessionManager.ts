@@ -1835,6 +1835,12 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
       }, { quoted: msg }).catch(() => {});
     };
 
+    const commandContext = {
+      config, args, prefix, cmd, sessionRef, updateDoc, reply, msg, isGroup, chatJid,
+      sock: this.sock, isConnected: this.isConnected, identityStore: this.identityStore,
+      extractMentionedJids, extractQuotedParticipant, normalizePhoneNumber, extractUserPart, normalizeJid
+    };
+
     const replyWithBrandingImage = async (caption: string, bodyText?: string) => {
       const nextIndex = (this.lastCommandImageIndex + 1) % BRANDING_ARTWORK_PATHS.length;
       this.lastCommandImageIndex = nextIndex;
