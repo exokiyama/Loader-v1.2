@@ -1,0 +1,1 @@
+export const BLOCK_COMMANDS=['block'] as const; export function isBlockCommand(c:string):boolean{return (BLOCK_COMMANDS as readonly string[]).includes(c);}
