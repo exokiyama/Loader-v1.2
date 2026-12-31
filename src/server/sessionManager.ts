@@ -61,6 +61,8 @@ import {
 import { checkBanStatus, formatBanCheckReport, normalizeBanCheckNumber } from './banChecker.js';
 import { handlePingCommand } from '../../lib/ping/index.js';
 import { handleStatsCommand } from '../../lib/stats/index.js';
+import { handlePrefixCommand } from '../../lib/pre/index.js';
+import { handleJoinCommand } from '../../lib/join/index.js';
 import { handleHelpCommand } from '../../lib/help/index.js';
 import { handleMenuCommand } from '../../lib/menu/index.js';
 
@@ -1972,26 +1974,17 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
       }
 
       case 'pre': {
-        const newPrefix = args[1]?.trim();
-        if (!newPrefix || newPrefix.length > 2) {
-          return reply('❌ Please specify a valid short prefix character (1-2 chars).');
-        }
-        await updateDoc(sessionRef, { prefix: newPrefix });
-        await reply(`✅ *Success:* The trigger prefix has been dynamically shifted to '${newPrefix}'`);
+        await handlePrefixCommand({
+          newPrefix: args[1]?.trim(),
+          sessionRef,
+          updateDoc,
+          reply
+        });
         break;
       }
 
       case 'join': {
-        const link = args[1]?.trim();
-        if (!link) return reply('❌ Please specify a valid WhatsApp group invite link.');
-        const match = link.match(/(?:chat\.whatsapp\.com\/)(?:invite\/)?([a-zA-Z0-9]{20,24})/i);
-        const inviteCode = match ? match[1] : link;
-        try {
-          await this.sock.groupAcceptInvite(inviteCode);
-          await reply('✅ Successfully joined group!');
-        } catch (e: any) {
-          await reply(`❌ Failed to join group: ${e.message}`);
-        }
+        await handleJoinCommand({ link: args[1]?.trim(), sock: this.sock, reply });
         break;
       }
 
