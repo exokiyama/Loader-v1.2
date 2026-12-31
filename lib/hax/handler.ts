@@ -4,7 +4,10 @@ export async function handleHaxCommand(c: any): Promise<boolean> {
   if (!isHaxCommand(c.cmd)) return false;
   const action = c.args[1]?.toLowerCase();
   if (action === 'start') {
-    if (c.isHaxRunning()) return c.reply('⚠️ [Hax Alert] Spammer loop already booted and running!');
+    if (c.isHaxRunning()) {
+      await c.reply('⚠️ [Hax Alert] Spammer loop already booted and running!');
+      return true;
+    }
     c.startHaxCommand(c.chatJid);
     await c.persistActiveLoopsStateForCommand();
     c.runHaxSpam(c.chatJid, c.config);
