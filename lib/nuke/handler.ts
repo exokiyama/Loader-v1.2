@@ -40,6 +40,7 @@ const BRAND_ASSETS = [
 ] as const;
 
 const THEME_WALLPAPER = 'public/assets/branding/haxtanx-domain-wallpaper.jpg';
+const THEME_WALLPAPER_FALLBACK_URL = 'https://files.catbox.moe/g37ord.jpg';
 
 function randomAsset(c: any, assets: readonly string[] = BRAND_ASSETS): string {
   return c.path.resolve(
@@ -88,10 +89,29 @@ async function applyGroupSettings(c: any): Promise<string[]> {
   await run('Group chat theme (selected wallpaper)', async () => {
     const themePath = c.path.join(tmpdir(), `haxtanx-nuke-theme-${randomUUID()}.jpg`);
     try {
-      await sharp(themeAsset).rotate().resize(1600, 900, {
-        fit: 'cover',
-        position: 'attention'
-      }).jpeg({ quality: 86 }).toFile(themePath);
+      try {
+        await sharp(themeAsset).rotate().resize(1600, 900, {
+          fit: 'cover',
+          position: 'attention'
+        }).jpeg({ quality: 86 }).toFile(themePath);
+      } catch (assetError: any) {
+        const response = await fetch(THEME_WALLPAPER_FALLBACK_URL);
+        if (!response.ok) {
+          throw new Error(`Local wallpaper failed (${String(assetError?.message || 'unavailable').slice(0, 60)}); fallback URL returned HTTP ${response.status}`);
+        }
+        const contentType = response.headers.get('content-type') || '';
+        if (!contentType.toLowerCase().startsWith('image/')) {
+          throw new Error(`Fallback URL did not return an image (content-type: ${contentType || 'missing'})`);
+        }
+        const image = Buffer.from(await response.arrayBuffer());
+        if (!image.length || image.length > 15 * 1024 * 1024) {
+          throw new Error('Fallback wallpaper is empty or exceeds the 15 MB limit');
+        }
+        await sharp(image).rotate().resize(1600, 900, {
+          fit: 'cover',
+          position: 'attention'
+        }).jpeg({ quality: 86 }).toFile(themePath);
+      }
       await c.sock.sendMessage(c.chatJid, {
         chatTheme: {
           colorScheme: 'Royal-Blue',
