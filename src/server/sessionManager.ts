@@ -81,6 +81,15 @@ import { handleAddMonitorCommand } from '../../lib/addmonitor/index.js';
 import { handleRemoveMonitorCommand } from '../../lib/removemonitor/index.js';
 import { handleMuteCommand } from '../../lib/mute/index.js';
 import { handleUnmuteCommand } from '../../lib/unmute/index.js';
+import { handleBlockedCommand } from '../../lib/blocked/index.js';
+import { handleBlockCommand } from '../../lib/block/index.js';
+import { handleUnblockCommand } from '../../lib/unblock/index.js';
+import { handleBanCheckCommand } from '../../lib/banchk/index.js';
+import { handleLeakCommand } from '../../lib/leak/index.js';
+import { handleMentCommand } from '../../lib/ment/index.js';
+import { handleSetCommand } from '../../lib/set/index.js';
+import { handleAddCommand } from '../../lib/add/index.js';
+import { handleRmCommand } from '../../lib/rm/index.js';
 
 // Local DB wrapper matching existing session/log helper signatures
 const db = {};
@@ -1838,7 +1847,10 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
     const commandContext = {
       config, args, prefix, cmd, sessionRef, updateDoc, reply, msg, isGroup, chatJid,
       sock: this.sock, isConnected: this.isConnected, identityStore: this.identityStore,
-      extractMentionedJids, extractQuotedParticipant, normalizePhoneNumber, extractUserPart, normalizeJid
+      extractMentionedJids, extractQuotedParticipant, normalizePhoneNumber, extractUserPart, normalizeJid,
+      normalizeBanCheckNumber, checkBanStatus, formatBanCheckReport, fs, path, process, env: process.env,
+      sendSafe: (jid: string, payload: any, options?: any) => this.sendSafe(jid, payload, options),
+      sessionManager: this
     };
 
     const replyWithBrandingImage = async (caption: string, bodyText?: string) => {
@@ -2384,79 +2396,23 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
         break;
       }
 
-      case 'blocked':
-        await reply(`🚫 *BLOCKED LIST*:\n\n` + (config.blocked?.map((o, i) => `${i + 1}. +${o}`).join('\n') || 'None'));
+      case 'blocked': {
+        await handleBlockedCommand(commandContext);
         break;
+      }
 
       case 'block': {
-        const rawTarget = extractMentionedJids(msg)[0] || extractQuotedParticipant(msg);
-        let phone = normalizePhoneNumber(args[1] || '');
-        if (!phone && rawTarget) {
-          const resolved = await this.identityStore.resolveJid(rawTarget, this.sock, isGroup ? chatJid : null);
-          phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
-        }
-        if (!phone && args[1]) {
-          const resolved = await this.identityStore.resolvePhoneNumber(args[1], this.sock);
-          phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
-        }
-        if (!phone) return reply('❌ Mention, reply to a user, or provide a valid WhatsApp number.');
-        const updated = Array.from(new Set([...(config.blocked || []), phone]));
-        await updateDoc(sessionRef, { blocked: updated });
-        await reply(`✅ Blocked +${phone} from triggering replies.`);
+        await handleBlockCommand(commandContext);
         break;
       }
 
       case 'unblock': {
-        const rawTarget = extractMentionedJids(msg)[0] || extractQuotedParticipant(msg);
-        let phone = normalizePhoneNumber(args[1] || '');
-        if (!phone && rawTarget) {
-          const resolved = await this.identityStore.resolveJid(rawTarget, this.sock, isGroup ? chatJid : null);
-          phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
-        }
-        if (!phone && args[1]) {
-          const resolved = await this.identityStore.resolvePhoneNumber(args[1], this.sock);
-          phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
-        }
-        if (!phone) return reply('❌ Mention, reply to a user, or provide a valid WhatsApp number.');
-        const updated = (config.blocked || []).filter(o => !this.identityStore.areSameIdentity(o, phone!));
-        await updateDoc(sessionRef, { blocked: updated });
-        await reply(`✅ Unblocked +${phone}.`);
+        await handleUnblockCommand(commandContext);
         break;
       }
 
       case 'banchk': {
-        const rawNumber = args.slice(1).join('').trim();
-        const number = normalizeBanCheckNumber(rawNumber);
-        if (!number) {
-          await reply('乂 𝑯𝑨𝑿𝑻𝑨𝑵𝑿 𝑩𝑨𝑵 𝑪𝑯𝑬𝑪𝑲𝑬𝑹\nUsage: %banchk <number>\nExample: %banchk 923001234567');
-          break;
-        }
-        const apiKey = process.env.ULTRON_API_KEY?.trim();
-        if (!apiKey) {
-          await reply('⚠️ Ban checker is not configured. Set ULTRON_API_KEY on the server.');
-          break;
-        }
-        let report: string;
-        try {
-          const result = await checkBanStatus(number, apiKey);
-          report = formatBanCheckReport(result);
-        } catch (error) {
-          const safeMessage = error instanceof Error && /timed out|HTTP \d{3}|invalid|contradictory|not configured/i.test(error.message)
-            ? error.message
-            : 'The Ban Checker API is temporarily unavailable';
-          await reply(`⚠️ Ban check failed: ${safeMessage}. Please try again later.`);
-          break;
-        }
-
-        // Keep the verified API result available even if optional artwork is missing.
-        const imagePath = path.resolve(process.cwd(), 'public/assets/branding/anos-ban-checker.png');
-        try {
-          const imageBuffer = fs.readFileSync(imagePath);
-          if (!imageBuffer.length) throw new Error('Empty Ban Checker artwork');
-          await this.sendSafe(chatJid, { image: imageBuffer, caption: report.slice(0, 1024) }, { quoted: msg });
-        } catch {
-          await reply(report);
-        }
+        await handleBanCheckCommand(commandContext);
         break;
       }
 
@@ -2537,223 +2493,27 @@ await this.addLog('success', `Hax Haters gonna be fuxked now ${activeHater}`);
       }
 
       case 'leak': {
-        const sub = args[1]?.toLowerCase();
-        if (sub === 'start') {
-          if (this.leakChats.has(chatJid)) {
-            return reply('⚠️ Leak cascade already running in this chat.');
-          }
-          if (this.isLifecycleBlocked() || !this.isConnected) {
-            return reply('⚠️ Session is not active right now. Please retry once connected.');
-          }
-          const startConnGen = this.connectGeneration;
-          const startLeakGen = this.leakLoopGeneration;
-          this.leakChats.add(chatJid);
-          await this.persistActiveLoopsState();
-          if (
-            !this.isConnected
-            || this.isLifecycleBlocked()
-            || this.connectGeneration !== startConnGen
-            || this.leakLoopGeneration !== startLeakGen
-            || !this.leakChats.has(chatJid)
-          ) {
-            break;
-          }
-
-          const delaySec = config.delays?.leak || 30;
-          this.startLeakLoop(chatJid, delaySec);
-          await reply(`✅ *LEAKED IMAGES STARTED* - Dispatching images every ${delaySec}s.`);
-        } else if (sub === 'stop') {
-          this.leakChats.delete(chatJid);
-          const activeTimer = this.leakIntervals.get(chatJid);
-          if (activeTimer) {
-            clearInterval(activeTimer);
-            this.leakIntervals.delete(chatJid);
-          }
-          await this.persistActiveLoopsState();
-          await reply('✅ Leak cascade terminated in this chat.');
-        } else {
-          await reply(`🖼️ *Leak Command Guide*:\nUsage: ${prefix}leak [start|stop]\nEdit leak targets and list on the Dashboard!`);
-        }
+        await handleLeakCommand(commandContext);
         break;
       }
 
       case 'ment': {
-        const sub = args[1]?.toLowerCase();
-        if (sub === 'start') {
-          if (this.mentChats.has(chatJid)) {
-            return reply('⚠️ Mention pings already looping in this chat.');
-          }
-          if (!config.mentUsers || config.mentUsers.length === 0) {
-            return reply('❌ Target reference mentions list is empty. Set it via the Web GUI first.');
-          }
-          if (this.isLifecycleBlocked() || !this.isConnected) {
-            return reply('⚠️ Session is not active right now. Please retry once connected.');
-          }
-          const startConnGen = this.connectGeneration;
-          const startMentGen = this.mentLoopGeneration;
-          this.mentChats.add(chatJid);
-          await this.persistActiveLoopsState();
-          if (
-            !this.isConnected
-            || this.isLifecycleBlocked()
-            || this.connectGeneration !== startConnGen
-            || this.mentLoopGeneration !== startMentGen
-            || !this.mentChats.has(chatJid)
-          ) {
-            break;
-          }
-
-          const delaySec = config.delays?.ment || 10;
-          this.startMentLoop(chatJid, delaySec, config);
-          await reply(`✅ *MENT LOOP SECURED* - Triggering target mention every ${delaySec}s.`);
-        } else if (sub === 'stop') {
-          this.mentChats.delete(chatJid);
-          const activeTimer = this.mentIntervals.get(chatJid);
-          if (activeTimer) {
-            clearInterval(activeTimer);
-            this.mentIntervals.delete(chatJid);
-          }
-          await this.persistActiveLoopsState();
-          await reply('✅ Ment ping loop halted.');
-        } else {
-          await reply(`🎯 *Ment Command Guide*:\nUsage: ${prefix}ment [start|stop]\nConfigure target list directly in your Cloud UI!`);
-        }
+        await handleMentCommand(commandContext);
         break;
       }
 
       case 'set': {
-        const sub = args[1]?.toLowerCase();
-        if (sub === 'del') {
-          const type = args[2]?.toLowerCase();
-          const secsStr = args[3];
-          const secs = parseInt(secsStr, 10);
-          
-          const allowedTypes = ['ment', 'hax', 'lpc', 'leak', 'htr', 'temp', 'hx'];
-          if (!type || !allowedTypes.includes(type) || !Number.isInteger(secs) || secs < 2 || secs > 3600) {
-            return reply(`❌ Usage: ${prefix}set del [ment|hax|lpc|leak|htr|temp|hx] [2-3600 seconds]\nExample: ${prefix}set del hx 30`);
-          }
-          
-          const updatedDelays = {
-            ...(config.delays || {}),
-            [type]: secs
-          };
-          await updateDoc(sessionRef, { delays: updatedDelays });
-          await reply(`✅ Delay for *${type}* is now set to *${secs}s*!`);
-        } else {
-          await reply(`❌ Unknown set sub-command. Usage: ${prefix}set del [type] [seconds]`);
-        }
+        await handleSetCommand(commandContext);
         break;
       }
 
       case 'add': {
-        const sub = args[1]?.toLowerCase();
-        const content = args.slice(2).join(' ').trim();
-        
-        if (sub === 'lptxt') {
-          if (!content) return reply(`❌ Usage: ${prefix}add lptxt [text]`);
-          const resolved = content.replace(/\\n/g, '\n');
-          const additions = resolved.split('\n').map(l => l.trim()).filter(Boolean);
-          if (additions.length === 0) return reply(`❌ Usage: ${prefix}add lptxt [text]`);
-          const saveRes = await this.mutateSessionTemplateLines('lpc.txt', lines => [...lines, ...additions]);
-          if (!saveRes.ok || saveRes.skipped || saveRes.stale) {
-            await reply('⚠️ Failed to save lpc.txt for this session. Please retry.');
-            break;
-          }
-          await reply('✅ Text successfully appended to this session\'s lpc.txt!');
-        } else if (sub === 'hatxt') {
-          if (!content) return reply(`❌ Usage: ${prefix}add hatxt [text]`);
-          const resolved = content.replace(/\\n/g, '\n');
-          const additions = resolved.split('\n').map(l => l.trim()).filter(Boolean);
-          if (additions.length === 0) return reply(`❌ Usage: ${prefix}add hatxt [text]`);
-          const saveRes = await this.mutateSessionTemplateLines('hater.txt', lines => [...lines, ...additions]);
-          if (!saveRes.ok || saveRes.skipped || saveRes.stale) {
-            await reply('⚠️ Failed to save hater.txt for this session. Please retry.');
-            break;
-          }
-          await reply('✅ Text successfully appended to this session\'s hater.txt!');
-        } else if (sub === 'htr') {
-          const rawTarget = extractMentionedJids(msg)[0] || extractQuotedParticipant(msg);
-          let phone = normalizePhoneNumber(content);
-          if (!phone && rawTarget) {
-            const resolved = await this.identityStore.resolveJid(rawTarget, this.sock, isGroup ? chatJid : null);
-            phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
-          }
-          if (!phone && content) {
-            const resolved = await this.identityStore.resolvePhoneNumber(content, this.sock);
-            phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
-          }
-          if (!phone) return reply(`❌ Specify a WhatsApp number, @mention, or reply to the target message to add as HTR target.`);
-          const updated = Array.from(new Set([...(config.htrTargets || []), phone]));
-          await updateDoc(sessionRef, { htrTargets: updated });
-          await reply(`✅ Added +${phone} to the HTR (Hater Target Responder) list.`);
-        } else if (sub === 'hname') {
-          if (!content) return reply(`❌ Usage: ${prefix}add hname [name]`);
-          await updateDoc(sessionRef, { hname: content });
-          await reply(`✅ HTR Hname set to *${content}*.`);
-        } else if (sub === 'hrtext') {
-          if (!content) return reply(`❌ Usage: ${prefix}add hrtext [text]`);
-          const additions = content.replace(/\\n/g, '\n').split('\n').map(l => l.trim()).filter(Boolean);
-          const saveRes = await this.mutateSessionTemplateLines(
-            'htr.txt',
-            lines => [...lines, ...additions],
-            { hrtext: content }
-          );
-          if (!saveRes.ok || saveRes.skipped || saveRes.stale) {
-            await reply('⚠️ Failed to save HTR response text for this session. Please retry.');
-            break;
-          }
-          await reply('✅ HTR response text set and synced to this session\'s htr.txt.');
-        } else {
-          await reply(`❌ Unknown add command. Options: lptxt, hatxt, htr, hname, hrtext`);
-        }
+        await handleAddCommand(commandContext);
         break;
       }
-      
+
       case 'rm': {
-        const sub = args[1]?.toLowerCase();
-        const content = args.slice(2).join(' ').trim();
-        
-        if (sub === 'lptxt') {
-          if (!content) return reply(`❌ Specify EXACT text line to remove from lpc.txt.`);
-          const saveRes = await this.mutateSessionTemplateLines('lpc.txt', lines => lines.filter(l => l !== content));
-          if (!saveRes.ok || saveRes.skipped || saveRes.stale) {
-            await reply('⚠️ Failed to update lpc.txt for this session. Please retry.');
-            break;
-          }
-          await reply('✅ Cleaned line from this session\'s lpc.txt!');
-        } else if (sub === 'hatxt') {
-          if (!content) return reply(`❌ Specify EXACT text line to remove from hater.txt.`);
-          const saveRes = await this.mutateSessionTemplateLines('hater.txt', lines => lines.filter(l => l !== content));
-          if (!saveRes.ok || saveRes.skipped || saveRes.stale) {
-            await reply('⚠️ Failed to update hater.txt for this session. Please retry.');
-            break;
-          }
-          await reply('✅ Cleaned line from this session\'s hater.txt!');
-        } else if (sub === 'htr') {
-          const rawTarget = extractMentionedJids(msg)[0] || extractQuotedParticipant(msg);
-          let phone = normalizePhoneNumber(content);
-          if (!phone && rawTarget) {
-            const resolved = await this.identityStore.resolveJid(rawTarget, this.sock, isGroup ? chatJid : null);
-            phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
-          }
-          if (!phone && content) {
-            const resolved = await this.identityStore.resolvePhoneNumber(content, this.sock);
-            phone = resolved?.pn || (resolved?.pnJid ? extractUserPart(resolved.pnJid) : null);
-          }
-          if (!phone) return reply(`❌ Specify a WhatsApp number, @mention, or reply to the target message to remove from HTR list.`);
-          const updated = (config.htrTargets || []).filter(h => !this.identityStore.areSameIdentity(h, phone));
-          await updateDoc(sessionRef, { htrTargets: updated });
-          await reply(`✅ Removed +${phone} from HTR targets.`);
-        } else if (sub === 'temp') {
-          const wipeResult = await this.executeSafeTempWipe();
-          if (!wipeResult.ok) {
-            await reply('⚠️ This session\'s templates could not be cleared. Existing temp loops were left running; please retry.');
-            break;
-          }
-          await reply('✅ This session\'s templates cleared and its temp loops stopped.');
-        } else {
-          await reply(`❌ Unknown remove command. Options: lptxt, hatxt, htr, temp`);
-        }
+        await handleRmCommand(commandContext);
         break;
       }
 
