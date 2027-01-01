@@ -1569,7 +1569,7 @@ export class WhatsAppBotInstance {
     await this.addLog('info', `[Loops] Stopped chat-scoped tasks after bot removal from ${chatJid}.`);
   }
 
-  public async sendLpcMentionOnce(
+    public async sendLpcMentionOnce(
     chatJid: string,
     msg: any,
     rawTargetArgs: string[],
@@ -1583,6 +1583,8 @@ export class WhatsAppBotInstance {
     error?: string;
     cancelled?: boolean;
   }> {
+    const cfg = await this.getSessionConfig();
+    const delaySec = Math.max(5, Number(cfg?.delays?.lpc) || 5);
     return sendLpcRuntime({
       state: this.getLpcRuntimeState(),
       chatJid,
@@ -1600,7 +1602,8 @@ export class WhatsAppBotInstance {
       recordSentMessageId: (message) => this.recordSentMessageId(message),
       markStatsDirty: () => this.markStatsDirty(),
       getSessionConfig: () => this.getSessionConfig(),
-      addLog: (level, message) => this.addLog(level, message)
+      addLog: (level, message) => this.addLog(level, message),
+      delayMs: delaySec * 1000
     });
   }
 
