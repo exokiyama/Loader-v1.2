@@ -566,6 +566,8 @@ export class WhatsAppBotInstance {
 
   // Track attached socket listeners for exact single attachment and clean teardown
   private attachedListeners: Array<{ event: string; handler: (...args: any[]) => void }> = [];
+  private attachedWsListeners: Array<{ event: string; handler: (...args: any[]) => void }> = [];
+  private recentStanzaMeta = new Map<string, string>();
 
   constructor(sessionId: string) {
     this.sessionId = sessionId;
@@ -733,6 +735,21 @@ export class WhatsAppBotInstance {
       }
     }
     this.attachedListeners = [];
+    if (this.sock?.ws) {
+      for (const { event, handler } of this.attachedWsListeners) {
+        try {
+          if (typeof this.sock.ws.off === 'function') {
+            this.sock.ws.off(event, handler);
+          } else if (typeof this.sock.ws.removeListener === 'function') {
+            this.sock.ws.removeListener(event, handler);
+          }
+        } catch {
+          // Ignore teardown listener errors
+        }
+      }
+    }
+    this.attachedWsListeners = [];
+    this.recentStanzaMeta.clear();
   }
 
   private async sendSafe(chatJid: string, content: any, options?: any): Promise<any> {
@@ -1234,6 +1251,31 @@ export class WhatsAppBotInstance {
         }
       });
 
+      if (sock.ws && typeof sock.ws.on === 'function') {
+        const stanzaMetaHandler = (node: any) => {
+          if (generation !== this.connectGeneration) return;
+          const id = node?.attrs?.id;
+          if (!id || typeof id !== 'string') return;
+          const attrs = node.attrs || {};
+          const children = Array.isArray(node.content) ? node.content : [];
+          const encChild = children.find((child: any) => child?.tag === 'enc');
+          const metaChild = children.find((child: any) => child?.tag === 'meta');
+          const tags = [...new Set(children.map((child: any) => child?.tag).filter(Boolean))].join(',');
+          const encInfo = encChild
+            ? `encType=${encChild.attrs?.type || 'n/a'} mediatype=${encChild.attrs?.mediatype || 'none'} decryptFail=${encChild.attrs?.['decrypt-fail'] || 'none'}`
+            : 'enc=none';
+          const metaKeys = metaChild?.attrs ? Object.entries(metaChild.attrs).map(([k, v]) => `${k}=${v}`).join(',') : 'none';
+          const summary = `stanzaType=${attrs.type || 'n/a'} edit=${attrs.edit || 'none'} category=${attrs.category || 'none'} ${encInfo} tags=${tags || 'none'} meta=${metaKeys}`;
+          this.recentStanzaMeta.set(id, summary);
+          if (this.recentStanzaMeta.size > 64) {
+            const oldestKey = this.recentStanzaMeta.keys().next().value;
+            if (oldestKey) this.recentStanzaMeta.delete(oldestKey);
+          }
+        };
+        sock.ws.on('CB:message', stanzaMetaHandler);
+        this.attachedWsListeners.push({ event: 'CB:message', handler: stanzaMetaHandler });
+      }
+
       this.attachSocketListener(sock, 'messages.upsert', async ({ messages, type }: any) => {
         if (generation !== this.connectGeneration) return;
         if (type !== 'notify' || !Array.isArray(messages)) return;
@@ -1242,6 +1284,25 @@ export class WhatsAppBotInstance {
           try {
             if (!msg || !msg.message) continue;
             const msgId = msg.key?.id;
+            const innerMsg =
+              msg.message.deviceSentMessage?.message
+              ?? msg.message.ephemeralMessage?.message
+              ?? msg.message;
+            const protoMsg = innerMsg?.protocolMessage;
+            if (protoMsg && (protoMsg.type === 34 || protoMsg.type === 'CHAT_THEME_SETTING' || protoMsg.chatThemeSetting)) {
+              const s = protoMsg.chatThemeSetting || {};
+              const wallpaperFields = ['defaultWallpaper', 'solidColor', 'stockImage', 'customImage', 'animatedWallpaper']
+                .filter((k) => s[k] != null);
+              const ci = s.customImage;
+              const customInfo = ci
+                ? `dim=${ci.dimLevel ?? 'n/a'} hasDirectPath=${Boolean(ci.directPath)} keys=${Object.keys(ci).filter((k) => ci[k] != null).join(',')}`
+                : 'none';
+              const hasSecret = Boolean(innerMsg?.messageContextInfo?.messageSecret);
+              const stanzaSummary = (msgId && this.recentStanzaMeta.get(msgId)) || 'stanza=n/a';
+              const line = `[chatTheme-rx] id=${msgId || 'n/a'} fromMe=${Boolean(msg.key?.fromMe)} wrappedDeviceSent=${Boolean(msg.message.deviceSentMessage)} type=${protoMsg.type} ts=${s.settingTimestampMs ?? 'n/a'} clear=${Boolean(s.clearTheme)} scheme=${s.colorSchemeId ?? 'none'} wallpaper=${wallpaperFields.join(',') || 'none'} custom=(${customInfo}) hasSecret=${hasSecret} ${stanzaSummary}`;
+              console.log(line);
+              void this.addLog('info', line).catch(() => {});
+            }
             // Skip self-echoes immediately before buffering or processing
             if (msgId && this.sentMsgIds.has(msgId)) continue;
 
