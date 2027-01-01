@@ -240,5 +240,14 @@ test('chatTheme auto-syncs settingTimestampMs with serverTimeOffsetMs and awaits
   );
   assert.match(sendSrc, /serverTimeOffsetMs:\s*getServerTimeOffsetMs\?\.\(\)/);
   assert.match(sendSrc, /isChatThemeMsg\s*\?\s*\{\s*awaitServerAck:\s*true\s*\}/);
+  assert.match(sendSrc, /HIDDEN_PROTOCOL_TYPES\s*=\s*new Set\(\[[\s\S]*?CHAT_THEME_SETTING[\s\S]*?\]\)/);
+  assert.match(
+    sendSrc,
+    /const getEncMediaType[\s\S]*?protocolMessage\?\.type === proto\.Message\.ProtocolMessage\.Type\.CHAT_THEME_SETTING\)\s*return 'chat_theme';/
+  );
+  assert.match(
+    sendSrc,
+    /const getMediaType[\s\S]*?protocolMessage\?\.type === proto\.Message\.ProtocolMessage\.Type\.CHAT_THEME_SETTING\)\s*\{\s*return 'chat_theme';/
+  );
 });
 

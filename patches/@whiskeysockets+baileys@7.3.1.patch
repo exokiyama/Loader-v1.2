@@ -31,7 +31,35 @@ diff --git a/lib/Defaults/index.js b/lib/Defaults/index.js
 diff --git a/lib/Socket/messages-send.js b/lib/Socket/messages-send.js
 --- a/lib/Socket/messages-send.js
 +++ b/lib/Socket/messages-send.js
-@@ -212,7 +212,7 @@
+@@ -50,6 +50,7 @@
+ const HIDDEN_PROTOCOL_TYPES = new Set([
+     proto.Message.ProtocolMessage.Type.EPHEMERAL_SYNC_RESPONSE,
+     proto.Message.ProtocolMessage.Type.REQUEST_WELCOME_MESSAGE,
+-    proto.Message.ProtocolMessage.Type.GROUP_MEMBER_LABEL_CHANGE
++    proto.Message.ProtocolMessage.Type.GROUP_MEMBER_LABEL_CHANGE,
++    proto.Message.ProtocolMessage.Type.CHAT_THEME_SETTING
+ ]);
+ /**
+@@ -166,6 +167,8 @@
+     if (message.musicMessage)
+         return 'music';
+     if (message.albumMessage)
+         return 'collection';
++    if (message.protocolMessage?.type === proto.Message.ProtocolMessage.Type.CHAT_THEME_SETTING)
++        return 'chat_theme';
+     const container = message.questionMessage || message.questionReplyMessage || message.newsletterAdminProfileMessage;
+     return container ? getEncMediaType(container.message, depth + 1) : undefined;
+@@ -1869,6 +1872,9 @@
+         else if (message.messageHistoryBundle) {
+             // EncMediaType.GroupHistory (WAWebBackendJobsCommon)
+             return 'group_history';
+         }
++        else if (message.protocolMessage?.type === proto.Message.ProtocolMessage.Type.CHAT_THEME_SETTING) {
++            return 'chat_theme';
++        }
+         return '';
+     };
+@@ -212,7 +215,7 @@
      /** the last recipients of each chat, so messages to the same people share one set */
      const lastRecipients = new LRUCache({ max: 256 });
      const sock = makeNewsletterSocket(config);
@@ -40,7 +68,7 @@ diff --git a/lib/Socket/messages-send.js b/lib/Socket/messages-send.js
      const getLIDForPN = signalRepository.lidMapping.getLIDForPN.bind(signalRepository.lidMapping);
      const userDevicesCache = config.userDevicesCache ||
          new NodeCache({
-@@ -2520,6 +2520,7 @@
+@@ -2520,6 +2523,7 @@
                      upload: waUploadToServer,
                      mediaCache: config.mediaCache,
                      options: config.options,
@@ -48,7 +76,7 @@ diff --git a/lib/Socket/messages-send.js b/lib/Socket/messages-send.js
                      messageId: generateMessageIDV2(sock.user?.id),
                      ...options
                  };
-@@ -2548,6 +2549,7 @@
+@@ -2548,6 +2552,7 @@
                  const isEventMsg = 'event' in content && !!content.event;
                  const isPinMsg = 'pin' in content && !!content.pin;
                  const isPollMessage = 'poll' in content && !!content.poll;
@@ -56,7 +84,7 @@ diff --git a/lib/Socket/messages-send.js b/lib/Socket/messages-send.js
                  const additionalAttributes = {};
                  const additionalNodes = [];
                  // required for delete
-@@ -2648,7 +2650,7 @@
+@@ -2648,7 +2653,7 @@
                          newsletterReactionServerId,
                          newsletterReactionTargetId,
                          // a scheduled message is accepted only once the server acks it
