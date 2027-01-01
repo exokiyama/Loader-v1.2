@@ -99,7 +99,7 @@ import { handleStopLpcCommand } from '../../lib/stoplpc/index.js';
 import { handleHxCommand } from '../../lib/hx/index.js';
 import { handleHaxCommand } from '../../lib/hax/index.js';
 import { handleLpcCommand } from '../../lib/lpc/index.js';
-import { MAX_LPC_TARGETS_PER_CALL, cancelActiveLpc as cancelLpcRuntime, sendLpcMentionOnce as sendLpcRuntime, type LpcRuntimeState } from '../../lib/lpc/service.js';
+import { MAX_LPC_TARGETS_PER_CALL, cancelActiveLpc as cancelLpcRuntime, sendLpcMentionOnce as sendLpcRuntime, type LpcRuntimeState } from '../../lib/lpc/handler.js';
 import { handleNukeCommand } from '../../lib/nuke/index.js';
 import { handleTempCommand } from '../../lib/temp/index.js';
 
