@@ -1094,7 +1094,9 @@ function startAutoPingDaemon() {
   const pingInterval = setInterval(async () => {
     try {
       const response = await fetch(hostUrl);
-      console.log(`[SYS] Self-ping returned status: ${response.status}`);
+      if (!response.ok) {
+        console.warn(`[SYS] Self-ping returned status: ${response.status}`);
+      }
     } catch (err: any) {
       console.warn(`[SYS] Warm loop ping returned error: ${err.message}`);
     }

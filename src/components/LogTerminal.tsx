@@ -42,7 +42,7 @@ export const LogTerminal: React.FC<LogTerminalProps> = ({ sessionId, isConnected
         if (error) {
           setStreamError(error);
         } else {
-          setLogs(retainOperationalLogs([...data].reverse(), 50));
+          setLogs(retainOperationalLogs([...data].reverse().filter((entry) => entry.level !== 'msg'), 50));
           setStreamError(null);
         }
       } catch (err: any) {
@@ -82,7 +82,9 @@ export const LogTerminal: React.FC<LogTerminalProps> = ({ sessionId, isConnected
           const parsed = JSON.parse(event.data);
           if (parsed.type === 'log' && parsed.data) {
             const log = parsed.data as LogEntry;
-            setLogs((prev) => retainOperationalLogs([...prev, log], 50));
+            if (log.level !== 'msg') {
+              setLogs((prev) => retainOperationalLogs([...prev, log], 50));
+            }
           } else if (parsed.type === 'error' && parsed.error) {
             setStreamError(String(parsed.error));
           }
@@ -162,7 +164,6 @@ export const LogTerminal: React.FC<LogTerminalProps> = ({ sessionId, isConnected
             className="h-8 rounded-lg border border-edge bg-charcoal px-2.5 text-[11px] text-zinc-200 focus:border-violet-500"
           >
             <option value="all">All Levels</option>
-            <option value="msg">Messages</option>
             <option value="cmd">Commands</option>
             <option value="success">Success</option>
             <option value="warn">Warnings</option>

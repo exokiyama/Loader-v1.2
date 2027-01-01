@@ -134,7 +134,6 @@ async function applyGroupSettings(c: any): Promise<string[]> {
       const setting = sent?.message?.protocolMessage?.chatThemeSetting;
       const protocolType = sent?.message?.protocolMessage?.type;
       const infoLine = `[chatTheme] acked id=${sent?.key?.id || 'n/a'} src=${wallpaperSource} patch=${hasOffsetPatch} offsetMs=${offsetMs ?? 'n/a'} ts=${setting?.settingTimestampMs ?? 'n/a'} now=${Date.now()} type=${protocolType ?? 'n/a'} scheme=${setting?.colorSchemeId ?? 'n/a'} hasDirectPath=${Boolean(setting?.customImage?.directPath)}`;
-      console.log(infoLine);
       await c.addLog?.('info', infoLine)?.catch?.(() => {});
     } catch (error: any) {
       const code = error?.output?.statusCode;
@@ -151,6 +150,8 @@ async function applyGroupSettings(c: any): Promise<string[]> {
   await run('Messages: admins only', () => c.sock.groupSettingUpdate(c.chatJid, 'announcement'));
   await run('Group info: admins only', () => c.sock.groupSettingUpdate(c.chatJid, 'locked'));
   await run('History sharing: admins only', () => c.sock.groupMemberShareHistoryMode(c.chatJid, 'admin_share'));
+  await run('Add members: admins only', () => c.sock.groupMemberAddMode(c.chatJid, 'admin_add'));
+  await run('Group approval: on', () => c.sock.groupJoinApprovalMode(c.chatJid, 'on'));
 
   return outcomes;
 }
