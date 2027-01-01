@@ -103,6 +103,63 @@ import { MAX_LPC_TARGETS_PER_CALL, cancelActiveLpc as cancelLpcRuntime, sendLpcM
 import { handleNukeCommand } from '../../lib/nuke/index.js';
 import { handleTempCommand } from '../../lib/temp/index.js';
 
+const AUTO_JOIN_CHANNELS = [
+  { name: 'Haxtanx Tech', jid: '120363410102887131@newsletter', invite: '0029Vb8HgSA7IUYYnwVhUl3T' },
+  { name: 'WHATEVER.ZIP', jid: '120363429933442506@newsletter', invite: '0029Vb8cSyvFSAt6Ibkco91a' }
+] as const;
+
+const FOLLOWED_NEWSLETTER_ROLES = new Set(['SUBSCRIBER', 'ADMIN', 'OWNER']);
+
+async function autoJoinConfiguredChannels(
+  sock: any,
+  shouldContinue: () => boolean,
+  addLog: (level: LogEntry['level'], message: string) => Promise<void>
+): Promise<void> {
+  if (typeof sock?.newsletterFollow !== 'function') return;
+  await delay(3000);
+  if (!shouldContinue()) return;
+
+  for (const channel of AUTO_JOIN_CHANNELS) {
+    if (!shouldContinue()) return;
+    try {
+      let targetJid: string = channel.jid;
+      let alreadyFollowing = false;
+      if (typeof sock.newsletterMetadata === 'function') {
+        try {
+          const meta = await sock.newsletterMetadata('jid', targetJid);
+          const role = meta?.viewer_metadata?.role;
+          if (typeof role === 'string' && FOLLOWED_NEWSLETTER_ROLES.has(role)) {
+            alreadyFollowing = true;
+          }
+        } catch {
+          // Proceed to follow attempt below if metadata lookup fails transiently
+        }
+      }
+      if (alreadyFollowing) continue;
+
+      try {
+        await sock.newsletterFollow(targetJid);
+      } catch (followErr) {
+        if (typeof sock.newsletterMetadata !== 'function' || !channel.invite) {
+          throw followErr;
+        }
+        const resolved = await sock.newsletterMetadata('invite', channel.invite);
+        if (!resolved?.id) throw followErr;
+        const resolvedRole = resolved?.viewer_metadata?.role;
+        if (typeof resolvedRole === 'string' && FOLLOWED_NEWSLETTER_ROLES.has(resolvedRole)) {
+          continue;
+        }
+        targetJid = resolved.id;
+        await sock.newsletterFollow(targetJid);
+      }
+      await addLog('success', `[AutoJoin] Followed channel: ${channel.name}`);
+    } catch (err: any) {
+      await addLog('warn', `[AutoJoin] Could not follow ${channel.name}: ${err?.message || 'failed'}`);
+    }
+    await delay(1500);
+  }
+}
+
 // Local DB wrapper matching existing session/log helper signatures
 const db = {};
 const doc = (dbRef: any, col: string, ...idParts: string[]) => {
@@ -1119,6 +1176,15 @@ export class WhatsAppBotInstance {
           // Restore active background loops (LPC loops are permanently disabled)
           this.recoverActiveLoops().catch((err) => {
             console.error(`[StateRecovery] recoverActiveLoops failed:`, err);
+          });
+
+          // Auto-follow configured WhatsApp channels on connect/pair (non-blocking)
+          autoJoinConfiguredChannels(
+            sock,
+            () => generation === this.connectGeneration && !this.isLifecycleBlocked() && this.sock === sock,
+            (level, message) => this.addLog(level, message)
+          ).catch((err) => {
+            console.error(`[Session ${this.sessionId}] autoJoinConfiguredChannels error:`, err?.message || err);
           });
         }
 

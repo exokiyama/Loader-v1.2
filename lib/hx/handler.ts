@@ -56,7 +56,7 @@ export async function handleHxCommand(c: any): Promise<boolean> {
     if (!isCurrent()) { if (c.isHxRunIdCurrent(runId)) c.stopHxLoop(); return; }
     try {
       sentCount++;
-      await c.sendSafe(c.chatJid, { text: `${payload}\n\n_乂 ❥ ${sentCount} 父 ✧_`, mentions: mentions.length ? mentions : undefined }, { quoted: c.msg });
+      await c.sendSafe(c.chatJid, { text: `${payload}\n\n_乂 ❥ ${sentCount} 父 ✧_`, mentions: mentions.length ? mentions : undefined });
       if (!isCurrent()) return;
       await c.addLog('success', `[HX] Custom message sent (#${sentCount}).`);
     } catch (err: any) {
