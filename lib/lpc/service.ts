@@ -61,7 +61,7 @@ export async function sendLpcMentionOnce(args: {
   rawTargetArgs: string[];
   isGroup: boolean;
   socket: any;
-  isConnected: boolean;
+  isConnected: () => boolean;
   generation: number;
   getGeneration: () => number;
   getSocket: () => any;
@@ -87,7 +87,7 @@ export async function sendLpcMentionOnce(args: {
     getRandomWatermark, recordSentMessageId, markStatsDirty, getSessionConfig, addLog
   } = args;
 
-  if (!socket || !isConnected) {
+  if (!socket || !args.isConnected()) {
     return { sent: false, mentionedJids: [], skippedInvalid: [], skippedUnverified: [], truncatedCount: 0, error: 'Session is not connected.' };
   }
 
@@ -109,7 +109,8 @@ export async function sendLpcMentionOnce(args: {
     const isCurrent = () =>
       !controller.signal.aborted &&
       getGeneration() === generation &&
-      getSocket() === socket;
+      getSocket() === socket &&
+      args.isConnected();
 
     if (!isCurrent()) {
       return { sent: false, mentionedJids: [], skippedInvalid: invalidTokens, skippedUnverified: [], truncatedCount: 0, cancelled: true };
