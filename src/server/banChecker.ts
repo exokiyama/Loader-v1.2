@@ -75,18 +75,22 @@ export async function checkBanStatus(
 export function formatBanCheckReport(result: BanCheckResult): string {
   const lines = [
     '✦ 𝑯𝑨𝑿𝑻𝑨𝑵𝑿 𝑩𝑨𝑵 𝑪𝑯𝑬𝑪𝑲𝑬𝑹',
-    '◈ Owner: 𝑯𝑨𝑿𝑻𝑨𝑵𝑿',
+    '▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰',
+    '◈ Owner: ➸ 𝐃𝟒𝐃𝐃𝐘 𝐇𝐀𝐌𝐙𝐀 父 ',
+    '',
+    `${result.number}`,
+      result.isBanned
+      ? '➸『 𝑩𝑨𝑵𝑵𝑬𝑫 𝑩𝒀 𝑫𝑨𝑫𝑫𝒀 𝑯𝑨𝑴𝒁𝑨 父 』'
+      : '➸『 𝐓𝐇𝐈𝐒 𝐔𝐒𝐄𝐑 𝐈𝐒 𝐒𝐓𝐈𝐋𝐋 𝐀𝐂𝐓𝐈𝐕𝐄 𝐌𝐘 𝐋𝐎𝐑𝐃 父 』',
     '',
     `◈ Number  •  ${result.number}`,
     `◈ WhatsApp Status  •  ${result.status}`,
     `◈ Ban Status  •  ${result.isBanned ? 'BANNED' : 'NOT BANNED'}`,
-    result.isBanned
-      ? '『 𝓑𝓐𝓝𝓝𝓔𝓓 𝓑𝓨 𝓓𝓐𝓓𝓓𝓨 𝓗𝓐𝓜𝓩𝓐 父 ꒱)'
-      : '『 𝒯𝐻𝐼𝒮 𝒰𝒮𝐸𝑅 𝒲𝐼𝐿𝐿 𝐵𝐸 𝐵𝒜𝒩𝒩𝐸𝒟 𝒮𝒪𝒪𝒩 𝒟𝒜𝒟𝒟𝒴 𝐻𝒜𝑀𝒵𝒜 父 ꒱',
     `◈ Reason  •  ${result.reason || 'N/A'}`,
     `◈ Violation Code  •  ${result.violation_code || 'N/A'}`,
     `◈ Violation Type  •  ${result.violation_type || 'N/A'}`,
     '',
+    
     '✧ 𝑯𝑨𝑿𝑻𝑨𝑵𝑿 ･ﾟ✧'
   ];
   return lines.join('\n');
