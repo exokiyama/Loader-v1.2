@@ -99,7 +99,7 @@ import { handleStopLpcCommand } from '../../lib/stoplpc/index.js';
 import { handleHxCommand } from '../../lib/hx/index.js';
 import { handleHaxCommand } from '../../lib/hax/index.js';
 import { handleLpcCommand } from '../../lib/lpc/index.js';
-import { MAX_LPC_TARGETS_PER_CALL, cancelActiveLpc as cancelLpcRuntime, sendLpcMentionOnce as sendLpcRuntime } from '../../lib/lpc/service.js';
+import { MAX_LPC_TARGETS_PER_CALL, cancelActiveLpc as cancelLpcRuntime, sendLpcMentionOnce as sendLpcRuntime, type LpcRuntimeState } from '../../lib/lpc/service.js';
 import { handleNukeCommand } from '../../lib/nuke/index.js';
 import { handleTempCommand } from '../../lib/temp/index.js';
 
@@ -1591,14 +1591,22 @@ export class WhatsAppBotInstance {
   }
 
 
-  private cancelActiveLpc(chatJid?: string): boolean {
-    return cancelLpcRuntime({
+  private getLpcRuntimeState(): LpcRuntimeState {
+    const instance = this;
+    return {
       lastSentByChat: this.lpcLastSentByChat,
-      callTimestamps: this.lpcCallTimestamps,
-      abortController: this.lpcAbortController,
-      activeChatJid: this.lpcActiveChatJid,
+      get callTimestamps() { return instance.lpcCallTimestamps; },
+      set callTimestamps(value: number[]) { instance.lpcCallTimestamps = value; },
+      get abortController() { return instance.lpcAbortController; },
+      set abortController(value: AbortController | null) { instance.lpcAbortController = value; },
+      get activeChatJid() { return instance.lpcActiveChatJid; },
+      set activeChatJid(value: string | null) { instance.lpcActiveChatJid = value; },
       footerCounts: this.lpcFooterCounts
-    }, chatJid);
+    };
+  }
+
+  private cancelActiveLpc(chatJid?: string): boolean {
+    return cancelLpcRuntime(this.getLpcRuntimeState(), chatJid);
   }
 
   private async stopChatLoops(chatJid: string): Promise<void> {
@@ -1642,13 +1650,7 @@ export class WhatsAppBotInstance {
     cancelled?: boolean;
   }> {
     return sendLpcRuntime({
-      state: {
-        lastSentByChat: this.lpcLastSentByChat,
-        callTimestamps: this.lpcCallTimestamps,
-        abortController: this.lpcAbortController,
-        activeChatJid: this.lpcActiveChatJid,
-        footerCounts: this.lpcFooterCounts
-      },
+      state: this.getLpcRuntimeState(),
       chatJid,
       msg,
       rawTargetArgs,
