@@ -47,7 +47,6 @@ import {
   isOwnerIdentity,
   normalizeJid,
   normalizePhoneNumber,
-  resolveLpcTargets
 } from './identity.js';
 import {
   BRANDING_ARTWORK_PATHS,
@@ -100,6 +99,7 @@ import { handleStopLpcCommand } from '../../lib/stoplpc/index.js';
 import { handleHxCommand } from '../../lib/hx/index.js';
 import { handleHaxCommand } from '../../lib/hax/index.js';
 import { handleLpcCommand } from '../../lib/lpc/index.js';
+import { MAX_LPC_TARGETS_PER_CALL, cancelActiveLpc as cancelLpcRuntime, sendLpcMentionOnce as sendLpcRuntime, type LpcRuntimeState } from '../../lib/lpc/handler.js';
 import { handleNukeCommand } from '../../lib/nuke/index.js';
 import { handleTempCommand } from '../../lib/temp/index.js';
 
@@ -358,12 +358,6 @@ const mainOwnerLids = new Set([
   "197955697033262",
   "199557753389081"
 ]);
-
-// Bounded safety limits for one-time user-initiated LPC mentions
-const MAX_LPC_TARGETS_PER_CALL = 5;
-const LPC_COOLDOWN_MS = 30_000;
-const LPC_WINDOW_MS = 10 * 60 * 1000;
-const LPC_MAX_PER_WINDOW = 10;
 
 // Helper to consistently apply Phase 3 defaults without overriding explicit user values
 export function applySessionDefaults(session: BotSession): BotSession {
@@ -1531,14 +1525,22 @@ export class WhatsAppBotInstance {
   }
 
 
+  private getLpcRuntimeState(): LpcRuntimeState {
+    const instance = this;
+    return {
+      lastSentByChat: this.lpcLastSentByChat,
+      get callTimestamps() { return instance.lpcCallTimestamps; },
+      set callTimestamps(value: number[]) { instance.lpcCallTimestamps = value; },
+      get abortController() { return instance.lpcAbortController; },
+      set abortController(value: AbortController | null) { instance.lpcAbortController = value; },
+      get activeChatJid() { return instance.lpcActiveChatJid; },
+      set activeChatJid(value: string | null) { instance.lpcActiveChatJid = value; },
+      footerCounts: this.lpcFooterCounts
+    };
+  }
+
   private cancelActiveLpc(chatJid?: string): boolean {
-    if (this.lpcAbortController && (!chatJid || this.lpcActiveChatJid === chatJid)) {
-      this.lpcAbortController.abort();
-      this.lpcAbortController = null;
-      this.lpcActiveChatJid = null;
-      return true;
-    }
-    return false;
+    return cancelLpcRuntime(this.getLpcRuntimeState(), chatJid);
   }
 
   private async stopChatLoops(chatJid: string): Promise<void> {
@@ -1567,45 +1569,6 @@ export class WhatsAppBotInstance {
     await this.addLog('info', `[Loops] Stopped chat-scoped tasks after bot removal from ${chatJid}.`);
   }
 
-  /**
-   * Atomically checks and reserves LPC capacity before any asynchronous lookup.
-   * Reservations are intentionally consumed even if a lookup is cancelled or fails:
-   * refunding them could let concurrent retries bypass the flood limits.
-   */
-  private reserveLpcRateLimit(chatJid: string): { allowed: true } | { allowed: false; retryAfterSec: number; reason: string } {
-    const now = Date.now();
-    const lastChatSent = this.lpcLastSentByChat.get(chatJid);
-    if (lastChatSent !== undefined && now - lastChatSent < LPC_COOLDOWN_MS) {
-      const retryAfterSec = Math.ceil((LPC_COOLDOWN_MS - (now - lastChatSent)) / 1000);
-      return {
-        allowed: false,
-        retryAfterSec,
-        reason: `Per-chat LPC cooldown active. Please wait ${retryAfterSec}s before mentioning again.`
-      };
-    }
-
-    this.lpcCallTimestamps = this.lpcCallTimestamps.filter(ts => now - ts < LPC_WINDOW_MS);
-    if (this.lpcCallTimestamps.length >= LPC_MAX_PER_WINDOW) {
-      const oldest = this.lpcCallTimestamps[0];
-      const retryAfterSec = Math.ceil((LPC_WINDOW_MS - (now - oldest)) / 1000);
-      return {
-        allowed: false,
-        retryAfterSec,
-        reason: `Session LPC rate limit reached (${LPC_MAX_PER_WINDOW} mentions per 10 minutes). Try again in ${retryAfterSec}s.`
-      };
-    }
-
-    // No await occurs between admission and reservation, so concurrent calls observe it.
-    this.lpcLastSentByChat.set(chatJid, now);
-    this.lpcCallTimestamps.push(now);
-    return { allowed: true };
-  }
-
-  /**
-   * Safe, bounded, one-time user-initiated mention ping.
-   * Never loops on a timer, enforces strict rate limits, caps targets per call,
-   * and refuses to mention unverified identities.
-   */
   public async sendLpcMentionOnce(
     chatJid: string,
     msg: any,
@@ -1620,128 +1583,28 @@ export class WhatsAppBotInstance {
     error?: string;
     cancelled?: boolean;
   }> {
-    const socket = this.sock;
-    const generation = this.connectGeneration;
-    if (!socket || !this.isConnected) {
-      return {
-        sent: false,
-        mentionedJids: [],
-        skippedInvalid: [],
-        skippedUnverified: [],
-        truncatedCount: 0,
-        error: 'Session is not connected.'
-      };
-    }
-
-    const rate = this.reserveLpcRateLimit(chatJid);
-    if (rate.allowed === false) {
-      return {
-        sent: false,
-        mentionedJids: [],
-        skippedInvalid: [],
-        skippedUnverified: [],
-        truncatedCount: 0,
-        error: rate.reason
-      };
-    }
-
-    // Cancel any previous in-flight LPC lookup for this session
-    this.cancelActiveLpc();
-    const controller = new AbortController();
-    this.lpcAbortController = controller;
-    this.lpcActiveChatJid = chatJid;
-
-    try {
-      const { targets, invalidTokens, unverifiedTargets } = await resolveLpcTargets(
-        msg,
-        rawTargetArgs,
-        this.identityStore,
-        socket,
-        isGroup ? chatJid : null,
-        controller.signal
-      );
-
-      if (controller.signal.aborted || this.connectGeneration !== generation || this.sock !== socket || !this.isConnected) {
-        return { sent: false, mentionedJids: [], skippedInvalid: invalidTokens, skippedUnverified: [], truncatedCount: 0, cancelled: true };
-      }
-
-      // Strictly refuse to target unverified identities
-      const verifiedTargets = targets.filter(t => t.verified);
-      const skippedUnverified = unverifiedTargets.map(t => `+${t.pn || extractUserPart(t.jid)}`);
-
-      if (verifiedTargets.length === 0) {
-        return {
-          sent: false,
-          mentionedJids: [],
-          skippedInvalid: invalidTokens,
-          skippedUnverified,
-          truncatedCount: 0,
-          error: 'No WhatsApp-verified targets found. Unverified numbers cannot be mentioned.'
-        };
-      }
-
-      const cappedTargets = verifiedTargets.slice(0, MAX_LPC_TARGETS_PER_CALL);
-      const truncatedCount = Math.max(0, verifiedTargets.length - cappedTargets.length);
-      const mentionJids = cappedTargets.map(t => t.jid);
-      const mentionsStr = mentionJids.map(j => `@${extractUserPart(j)}`).join(' ');
-      const sessionConfig = await this.getSessionConfig();
-      const lpcTexts = readSessionTemplateLines(sessionConfig, 'lpc.txt');
-      if (lpcTexts.length === 0) {
-        return {
-          sent: false,
-          mentionedJids: [],
-          skippedInvalid: invalidTokens,
-          skippedUnverified,
-          truncatedCount,
-          error: 'lpc.txt is empty.'
-        };
-      }
-      const selectedText = lpcTexts[Math.floor(Math.random() * lpcTexts.length)];
-
-      if (controller.signal.aborted || this.connectGeneration !== generation || this.sock !== socket || !this.isConnected) {
-        return { sent: false, mentionedJids: [], skippedInvalid: invalidTokens, skippedUnverified, truncatedCount, cancelled: true };
-      }
-
-      // Format: @mentions, safe LPC template line, watermark, then live per-chat count.
-      const footerCount = (this.lpcFooterCounts.get(chatJid) || 0) + 1;
-      const sent = await socket.sendMessage(chatJid, {
-        text: `${mentionsStr}\n${selectedText}\n\n${getRandomWatermark()}\n乂 ❥ ${footerCount} 父 ✧`,
-        mentions: mentionJids
-      });
-      this.lpcFooterCounts.set(chatJid, footerCount);
-      this.recordSentMessageId(sent);
-
-      const current = await this.getSessionConfig();
-      if (current) {
-        current.stats = { ...current.stats, replies: (current.stats?.replies || 0) + 1 };
-        this.markStatsDirty();
-      }
-      await this.addLog('success', `[LPC] Sent one-time mention to ${mentionJids.length} verified target(s).`);
-
-      return {
-        sent: true,
-        mentionedJids: mentionJids,
-        skippedInvalid: invalidTokens,
-        skippedUnverified,
-        truncatedCount
-      };
-    } catch (err: any) {
-      if (controller.signal.aborted) {
-        return { sent: false, mentionedJids: [], skippedInvalid: [], skippedUnverified: [], truncatedCount: 0, cancelled: true };
-      }
-      const errMsg = err?.message || 'Unknown LPC error';
-      await this.addLog('error', `[LPC] One-time mention failed: ${errMsg}`);
-      return { sent: false, mentionedJids: [], skippedInvalid: [], skippedUnverified: [], truncatedCount: 0, error: errMsg };
-    } finally {
-      if (this.lpcAbortController === controller) {
-        this.lpcAbortController = null;
-        this.lpcActiveChatJid = null;
-      }
-    }
+    return sendLpcRuntime({
+      state: this.getLpcRuntimeState(),
+      chatJid,
+      msg,
+      rawTargetArgs,
+      isGroup,
+      socket: this.sock,
+      isConnected: () => this.isConnected,
+      generation: this.connectGeneration,
+      getGeneration: () => this.connectGeneration,
+      getSocket: () => this.sock,
+      identityStore: this.identityStore,
+      getTemplateLines: async () => readSessionTemplateLines(await this.getSessionConfig(), 'lpc.txt'),
+      getRandomWatermark,
+      recordSentMessageId: (message) => this.recordSentMessageId(message),
+      markStatsDirty: () => this.markStatsDirty(),
+      getSessionConfig: () => this.getSessionConfig(),
+      addLog: (level, message) => this.addLog(level, message)
+    });
   }
 
-  
-private async runHaxSpam(chatJid: string, config: BotSession) {
+  private async runHaxSpam(chatJid: string, config: BotSession) {
   if (!this.isHaxRunning || !this.isConnected) {
     return;
   }
