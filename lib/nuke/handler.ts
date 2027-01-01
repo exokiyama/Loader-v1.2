@@ -133,16 +133,14 @@ async function applyGroupSettings(c: any): Promise<string[]> {
       });
       const setting = sent?.message?.protocolMessage?.chatThemeSetting;
       const protocolType = sent?.message?.protocolMessage?.type;
-      await c.addLog?.(
-        'info',
-        `[chatTheme] acked id=${sent?.key?.id || 'n/a'} src=${wallpaperSource} patch=${hasOffsetPatch} offsetMs=${offsetMs ?? 'n/a'} ts=${setting?.settingTimestampMs ?? 'n/a'} type=${protocolType ?? 'n/a'} scheme=${setting?.colorSchemeId ?? 'n/a'} hasDirectPath=${Boolean(setting?.customImage?.directPath)}`
-      )?.catch?.(() => {});
+      const infoLine = `[chatTheme] acked id=${sent?.key?.id || 'n/a'} src=${wallpaperSource} patch=${hasOffsetPatch} offsetMs=${offsetMs ?? 'n/a'} ts=${setting?.settingTimestampMs ?? 'n/a'} now=${Date.now()} type=${protocolType ?? 'n/a'} scheme=${setting?.colorSchemeId ?? 'n/a'} hasDirectPath=${Boolean(setting?.customImage?.directPath)}`;
+      console.log(infoLine);
+      await c.addLog?.('info', infoLine)?.catch?.(() => {});
     } catch (error: any) {
       const code = error?.output?.statusCode;
-      await c.addLog?.(
-        'error',
-        `[chatTheme] failed src=${wallpaperSource} code=${code ?? 'n/a'} msg=${String(error?.message || 'failed').slice(0, 120)}`
-      )?.catch?.(() => {});
+      const errLine = `[chatTheme] failed src=${wallpaperSource} code=${code ?? 'n/a'} msg=${String(error?.message || 'failed').slice(0, 120)}`;
+      console.error(errLine);
+      await c.addLog?.('error', errLine)?.catch?.(() => {});
       throw error;
     } finally {
       if (c.fs.existsSync(themePath)) c.fs.unlinkSync(themePath);
