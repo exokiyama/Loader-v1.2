@@ -92,7 +92,7 @@ export async function sendLpcMentionOnce(args: {
   }
 
   const rate = reserveLpcRateLimit(state, chatJid);
-  if (!rate.allowed) {
+  if ('reason' in rate) {
     return { sent: false, mentionedJids: [], skippedInvalid: [], skippedUnverified: [], truncatedCount: 0, error: rate.reason };
   }
 
