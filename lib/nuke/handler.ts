@@ -162,9 +162,9 @@ export async function handleNukeCommand(c: any): Promise<boolean> {
   const mode = getMode(c.args || []);
   if (!mode) {
     await c.reply(
-      '☣️ *NUKE COMMANDS*\\n' +
-      '╭─ %nuke — Admins demote\\n' +
-      '├─ %nuke kick — Kick all members\\n' +
+      '☣️ *NUKE COMMANDS*\n' +
+      '╭─ %nuke — Admins demote\n' +
+      '├─ %nuke kick — Kick all members\n' +
       '╰─ %nuke nikl admin — Kick admins only'
     );
     return true;
@@ -281,7 +281,6 @@ export async function handleNukeCommand(c: any): Promise<boolean> {
       `│ ◈ 𝗠𝗼𝗱𝗲      : ${modeLabel}`,
       `│ ✓ 𝗦𝘂𝗰𝗰𝗲𝘀𝘀   : ${succeeded.length}`,
       `│ ✕ 𝗙𝗮𝗶𝗹𝗲𝗱    : ${failed.length}`,
-      `│ ♛ 𝗣𝗿𝗼𝘁𝗲𝗰𝘁𝗲𝗱 : ${configuredOwners.length} owner(s) + creator + bot`,
       '╰━━━━━━━━━━━━━━━━━━',
       '',
       '▰ 𝗚𝗥𝗢𝗨𝗣 𝗦𝗘𝗧𝗧𝗜𝗡𝗚𝗦',
