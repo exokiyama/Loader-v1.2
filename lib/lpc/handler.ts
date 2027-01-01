@@ -1,6 +1,7 @@
 import { extractUserPart, resolveLpcTargets } from '../../src/server/identity.js';
 import { isLpcCommand } from './cases.js';
 
+export const MAX_LPC_TARGETS_PER_CALL = Infinity;
 export const DEFAULT_LPC_DELAY_MS = 5000;
 
 export interface LpcRuntimeState {
