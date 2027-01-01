@@ -82,7 +82,7 @@ export async function sendLpcMentionOnce(args: {
   cancelled?: boolean;
 }> {
   const {
-    state, chatJid, msg, rawTargetArgs, isGroup, socket, isConnected,
+    state, chatJid, msg, rawTargetArgs, isGroup, socket,
     generation, getGeneration, getSocket, identityStore, getTemplateLines,
     getRandomWatermark, recordSentMessageId, markStatsDirty, getSessionConfig, addLog
   } = args;
